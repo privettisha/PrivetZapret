@@ -1,6 +1,12 @@
 package main
 
-import "testing"
+import (
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+)
 
 func TestMediaProbeDistinguishesSiteFromPlaybackHost(t *testing.T) {
 	if usableProbe("youtube", youtubeMediaProbeURL, EndpointCheck{Reachable: true, HTTPCode: 403}) {
@@ -20,5 +26,41 @@ func TestMediaProbeDistinguishesSiteFromPlaybackHost(t *testing.T) {
 	}
 	if usableProbe("youtube", "https://www.youtube.com/generate_204", EndpointCheck{Reachable: true, HTTPCode: 500}) {
 		t.Fatal("server errors must not count as working")
+	}
+}
+
+type probeTransport func(*http.Request) (*http.Response, error)
+
+func (f probeTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func TestWSProbeRetriesOnlyNetworkFailure(t *testing.T) {
+	for _, retry := range []bool{false, true} {
+		count := 0
+		client := &http.Client{Transport: probeTransport(func(r *http.Request) (*http.Response, error) {
+			count++
+			if count == 1 {
+				return nil, errors.New("connection reset")
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header), Request: r}, nil
+		})}
+		result := autoTuneProbe(client, "https://example.com/", retry)
+		if result.Reachable != retry {
+			t.Fatalf("retry %v: %+v", retry, result)
+		}
+		want := 1
+		if retry {
+			want = 2
+		}
+		if count != want {
+			t.Fatalf("unexpected attempts: %d", count)
+		}
+	}
+	count := 0
+	client := &http.Client{Transport: probeTransport(func(r *http.Request) (*http.Response, error) {
+		count++
+		return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header), Request: r}, nil
+	})}
+	result := autoTuneProbe(client, "https://example.com/", true)
+	if count != 1 || result.HTTPCode != 403 {
+		t.Fatal("HTTP denial must not be hidden by retry")
 	}
 }

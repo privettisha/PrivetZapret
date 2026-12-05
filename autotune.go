@@ -93,7 +93,7 @@ func autoTune(service string) (string, error) {
 		score := 0
 		mediaReady := service != "youtube" && service != "soundcloud"
 		for _, url := range urls {
-			check := checkEndpoint(client, url)
+			check := autoTuneProbe(client, url, service == "youtube" && youtubeWSEnabled(cfg))
 			if usableProbe(service, url, check) {
 				score++
 				if service == "youtube" && url == youtubeMediaProbeURL || service == "soundcloud" && url == soundcloudMediaProbeURL {
@@ -157,4 +157,16 @@ func usableProbe(service, url string, check EndpointCheck) bool {
 	// response still proves that TCP/TLS reached that host; it says nothing
 	// about login, playback, or regional availability.
 	return check.HTTPCode >= 200 && check.HTTPCode < 500
+}
+
+// WS intentionally resets the first uncached Googlevideo connection to retry
+// with a known hostname at SYN time. A single probe would reject a usable WS
+// profile before that second handshake. Retry network failures once only.
+func autoTuneProbe(client *http.Client, address string, retryHandshake bool) EndpointCheck {
+	result := checkEndpoint(client, address)
+	if retryHandshake && !result.Reachable {
+		client.CloseIdleConnections()
+		return checkEndpoint(client, address)
+	}
+	return result
 }
