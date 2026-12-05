@@ -628,20 +628,26 @@ func runLinuxDaemon() error {
 	}
 }
 
-func applyNftTable(cfg Config) error {
+func nftTableScript(cfg Config) string {
 	udpPorts := "443, 19294-19344, 50000-50100"
 	if cfg.GameMode && hasGameService(cfg.Services) {
 		udpPorts += ", 3074, 3478-3480, 3659"
+	}
+	// WS compensation must see outgoing ACKs for the entire connection,
+	// not just the first 12 packets. Keep the broader capture scoped to 443.
+	wsCapture := ""
+	if youtubeWSEnabled(cfg) {
+		wsCapture = "    meta mark and 0x40000000 == 0 meta l4proto tcp tcp dport 443 queue num 300 bypass\n    meta l4proto tcp tcp dport 443 return\n"
 	}
 	script := fmt.Sprintf(`table inet privetzapret {
   chain postrouting {
     type filter hook postrouting priority 101; policy accept;
     ip daddr { 2.26.225.138, 31.76.251.3 } accept
-    meta mark and 0x40000000 == 0 meta l4proto tcp tcp dport { 443, 2053, 2083, 2087, 2096, 8443 } ct original packets 1-12 queue num 300 bypass
+%s    meta mark and 0x40000000 == 0 meta l4proto tcp tcp dport { 443, 2053, 2083, 2087, 2096, 8443 } ct original packets 1-12 queue num 300 bypass
     meta mark and 0x40000000 == 0 meta l4proto udp udp dport { %s } ct original packets 1-12 queue num 300 bypass
   }
-`, udpPorts)
-	if cfg.AutoHostlist {
+`, wsCapture, udpPorts)
+	if cfg.AutoHostlist || youtubeWSEnabled(cfg) {
 		script += `  chain input {
     type filter hook input priority -101; policy accept;
     ip saddr { 2.26.225.138, 31.76.251.3 } accept
@@ -651,6 +657,11 @@ func applyNftTable(cfg Config) error {
 `
 	}
 	script += "}\n"
+	return script
+}
+
+func applyNftTable(cfg Config) error {
+	script := nftTableScript(cfg)
 	cmd := exec.Command("nft", "-f", "-")
 	cmd.Stdin = strings.NewReader(script)
 	out, err := cmd.CombinedOutput()

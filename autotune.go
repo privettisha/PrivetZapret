@@ -34,6 +34,9 @@ func autoTune(service string) (string, error) {
 		current = "standard"
 	}
 	choices := []string{current, "standard", "split", "alternative", "tcp"}
+	if service == "youtube" {
+		choices = append([]string{current, "ws", "ws-split"}, choices[1:]...)
+	}
 	best, bestScore := current, -1
 	activeProfile := current
 	applied := false

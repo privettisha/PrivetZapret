@@ -49,3 +49,24 @@ func TestTelegramRoutesUseDifferentUpstreamPaths(t *testing.T) {
 		t.Fatalf("fallback route still creates a direct pool: %s", cloudflare)
 	}
 }
+
+func TestTelegramWebSocketFallbackKeepsLocalAuthentication(t *testing.T) {
+	cfg := Config{TelegramRoute: "websocket", TelegramSecret: "0123456789abcdef0123456789abcdef", Services: []string{"telegram"}}
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := saveConfigValue(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded := loadConfig(path)
+	if loaded.TelegramRoute != "websocket" || loaded.TelegramSecret != cfg.TelegramSecret {
+		t.Fatal("fallback must survive reload without replacing the key")
+	}
+	args := strings.Join(telegramProxyArgsConfig(t.TempDir(), loaded.TelegramRoute), " ")
+	for _, want := range []string{"--host 127.0.0.1", "--dc-ip --pool-size 0", "--no-h2"} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("missing %s: %s", want, args)
+		}
+	}
+	if strings.Contains(args, "--no-cfproxy") || strings.Contains(args, cfg.TelegramSecret) {
+		t.Fatal("fallback disabled or secret exposed in arguments")
+	}
+}

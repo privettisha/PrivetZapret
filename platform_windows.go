@@ -30,7 +30,7 @@ var windowsClassicFiles = []string{"winws.exe", "WinDivert.dll", "WinDivert64.sy
 // Keep engine assets in a versioned directory. An already loaded WinDivert
 // driver may legitimately lock an older .sys file after winws has exited.
 // A new release must never depend on overwriting that file in place.
-const windowsEngineRevision = "engine-zapret1-72.9-zapret2-1.0.7-tgws-1.12.0"
+const windowsEngineRevision = "engine-zapret1-72.9-zapret2-1.0.7-tgws-1.12.0-ws2"
 
 func windowsInstallDir() string {
 	base := os.Getenv("ProgramData")
@@ -584,6 +584,9 @@ func (z *zapretService) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 	if cfg.AutoHostlist {
 		args = append(args, "--wf-raw-part=@"+filepath.Join(engineDir, "windivert_part.tls_reply_in.txt"))
 		args = append(args, "--wf-raw-part=@"+filepath.Join(engineDir, "windivert_part.quic_initial_in.txt"))
+	}
+	if youtubeWSEnabled(cfg) {
+		args = append(args, "--wf-tcp-empty=1", "--wf-raw-part=@"+filepath.Join(engineDir, "windivert_part.youtube_ws.txt"))
 	}
 	enginePath, engineWorkDir := filepath.Join(engineDir, "winws2.exe"), engineDir
 	if hasService(cfg.Services, "youtube") && normalizeYoutubeProfile(cfg.YoutubeProfile) == "standard" {

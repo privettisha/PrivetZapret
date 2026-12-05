@@ -14,6 +14,9 @@ var commonPayload embed.FS
 var commonFiles = []string{
 	"zapret-lib.lua",
 	"zapret-antidpi.lua",
+	"wssize-compensate.lua",
+	"wssize-retry.lua",
+	"windivert_part.youtube_ws.txt",
 	"quic_initial_www_google_com.bin",
 	"youtube.txt",
 	"discord.txt",
@@ -22,6 +25,7 @@ var commonFiles = []string{
 	"TG-WS-PROXY-LICENSE.txt",
 	"ZAPRET1-LICENSE.txt",
 	"FLOWSEAL-LICENSE.txt",
+	"FLOWSEAL-SOURCE.txt",
 	"windivert_part.discord_media.txt",
 	"windivert_part.quic_initial_ietf.txt",
 	"windivert_part.quic_initial_in.txt",
@@ -84,6 +88,23 @@ func strategyArgsConfig(dir string, cfg Config) []string {
 		"--lua-init=@" + p("zapret-antidpi.lua"),
 		"--lua-init=fake_default_tls = tls_mod(fake_default_tls,'rnd,rndsni')",
 		"--blob=quic_google:" + p("quic_initial_www_google_com.bin"),
+	}
+	if youtubeWSEnabled(cfg) {
+		// Flowseal 2.0.0: run before the media TLS profile. SYN packets have
+		// no L7 classification; hostname caching lets retries match this rule.
+		args = append(args, "--ipcache-hostname=1",
+			"--lua-init=@"+p("wssize-compensate.lua"), "--lua-init=@"+p("wssize-retry.lua"),
+			"--name=GooglevideoWS", "--filter-tcp=443", proxyExcludes,
+			"--hostlist="+p("selected-youtube-media.txt"))
+		args = append(args, exclude...)
+		args = append(args, "--payload=all", "--in-range=-s1",
+			"--lua-desync=wssize_first_retry", "--lua-desync=wssize_compensate",
+			"--in-range=x", "--lua-desync=wssize:wsize=1:scale=1", "--payload=tls_client_hello")
+		action := "multidisorder:pos=1,midsld-1:ip_id=zero"
+		if cfg.YoutubeProfile == "ws-split" {
+			action = "multidisorder:pos=1,sld+2,midsld+2,endhost-3:ip_id=zero"
+		}
+		args = append(args, "--lua-desync="+action, "--new")
 	}
 	if hasService(cfg.Services, "youtube") {
 		profile := normalizeYoutubeProfile(cfg.YoutubeProfile)
@@ -262,4 +283,8 @@ func hasGenericServices(services []string) bool {
 		}
 	}
 	return false
+}
+
+func youtubeWSEnabled(cfg Config) bool {
+	return hasService(cfg.Services, "youtube") && (cfg.YoutubeProfile == "ws" || cfg.YoutubeProfile == "ws-split")
 }

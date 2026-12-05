@@ -14,7 +14,7 @@ import (
 const (
 	appName     = "PrivetZapret"
 	serviceName = "PrivetZapret"
-	appVersion  = "0.7.7"
+	appVersion  = "0.8.0"
 	tgProxyPort = 14430
 )
 
@@ -81,7 +81,7 @@ func normalizeMode(mode string) string {
 
 func normalizeYoutubeProfile(profile string) string {
 	switch profile {
-	case "standard", "split", "alternative", "tcp":
+	case "standard", "split", "alternative", "tcp", "ws", "ws-split":
 		return profile
 	default:
 		return "standard"
@@ -90,7 +90,7 @@ func normalizeYoutubeProfile(profile string) string {
 
 func normalizeTelegramRoute(route string) string {
 	switch route {
-	case "media", "direct", "cloudflare":
+	case "media", "direct", "cloudflare", "websocket":
 		return route
 	default:
 		return "media"
@@ -270,6 +270,8 @@ func telegramProxyArgsConfig(logDir, route string) []string {
 	switch normalizeTelegramRoute(route) {
 	case "direct":
 		args = append(args, "--dc-ip", "2:149.154.167.220", "--dc-ip", "4:149.154.167.220")
+	case "websocket":
+		args = append(args, "--dc-ip", "--pool-size", "0", "--no-h2")
 	case "cloudflare":
 		args = append(args, "--dc-ip", "--pool-size", "0")
 	default:

@@ -58,7 +58,7 @@ func TestYoutubeProfilesAcceptedByZapret2(t *testing.T) {
 	if err := os.WriteFile(engine, b, 0755); err != nil {
 		t.Fatal(err)
 	}
-	for _, profile := range []string{"standard", "split", "alternative", "tcp"} {
+	for _, profile := range []string{"standard", "split", "alternative", "tcp", "ws", "ws-split"} {
 		t.Run(profile, func(t *testing.T) {
 			args := append([]string{"--dry-run", "--qnum=300"}, strategyArgs(dir, "balanced", defaultServices(), profile)...)
 			if out, err := exec.Command(engine, args...).CombinedOutput(); err != nil {

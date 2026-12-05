@@ -35,9 +35,9 @@ func main() {
 func runDesktop() {
 	a := app.NewWithID("ru.privetdns.PrivetZapret")
 	a.SetIcon(fyne.NewStaticResource("icon.svg", iconSVG))
-	a.Settings().SetTheme(theme.LightTheme())
+	a.Settings().SetTheme(newPrivetTheme())
 	w := a.NewWindow("PrivetZapret")
-	w.Resize(fyne.NewSize(780, 650))
+	w.Resize(fyne.NewSize(820, 740))
 	status := platformStatus()
 	var leaseMu sync.Mutex
 	var stopLease func()
@@ -72,19 +72,19 @@ func runDesktop() {
 	detail.Wrapping = fyne.TextWrapWord
 	primary := widget.NewButton("", nil)
 	primary.Importance = widget.HighImportance
-	upgrade := widget.NewButton("Установить новую версию и включить", nil)
+	upgrade := widget.NewButton("Обновить и включить", nil)
 	upgrade.Importance = widget.HighImportance
-	remove := widget.NewButton("Удалить программу и остановить процессы", nil)
-	refresh := widget.NewButton("Обновить состояние", nil)
+	remove := widget.NewButton("Удалить PrivetZapret", nil)
+	refresh := widget.NewButton("Обновить", nil)
 	mode := widget.NewSelect([]string{"Совместимый", "Сбалансированный", "Сильный"}, nil)
 	modeIDs := map[string]string{"Совместимый": "compatible", "Сбалансированный": "balanced", "Сильный": "strong"}
 	modeNames := map[string]string{"compatible": "Совместимый", "balanced": "Сбалансированный", "strong": "Сильный"}
-	profile := widget.NewSelect([]string{"Стандарт", "Разделение", "Альтернативный", "Без QUIC"}, nil)
-	profileIDs := map[string]string{"Стандарт": "standard", "Разделение": "split", "Альтернативный": "alternative", "Без QUIC": "tcp"}
-	profileNames := map[string]string{"standard": "Стандарт", "split": "Разделение", "alternative": "Альтернативный", "tcp": "Без QUIC"}
+	profile := widget.NewSelect([]string{"Стандарт", "YouTube WS", "YouTube WS 2", "Разделение", "Альтернативный", "Без QUIC"}, nil)
+	profileIDs := map[string]string{"Стандарт": "standard", "Разделение": "split", "Альтернативный": "alternative", "Без QUIC": "tcp", "YouTube WS": "ws", "YouTube WS 2": "ws-split"}
+	profileNames := map[string]string{"standard": "Стандарт", "split": "Разделение", "alternative": "Альтернативный", "tcp": "Без QUIC", "ws": "YouTube WS", "ws-split": "YouTube WS 2"}
 	applyMode := widget.NewButton("Применить режим", nil)
-	applyProfile := widget.NewButton("Применить профиль YouTube", nil)
-	autoYouTube := widget.NewButton("Подобрать профиль YouTube", nil)
+	applyProfile := widget.NewButton("Применить профиль", nil)
+	autoYouTube := widget.NewButton("Подобрать автоматически", nil)
 	videoWarp := widget.NewButton("Открыть YouTube через WARP", nil)
 	videoWarp.Importance = widget.HighImportance
 	stopVideoWarp := widget.NewButton("Отключить видеомаршрут WARP", nil)
@@ -139,7 +139,7 @@ func runDesktop() {
 			check.SetChecked(true)
 		}
 	})
-	applyServices := widget.NewButton("Применить выбранные сервисы", nil)
+	applyServices := widget.NewButton("Применить выбор", nil)
 	applyServices.Importance = widget.HighImportance
 	customDomains := widget.NewMultiLineEntry()
 	customDomains.SetPlaceHolder("example.com — один домен в строке")
@@ -162,12 +162,12 @@ func runDesktop() {
 	applyDNS := widget.NewButton("Применить DNS", nil)
 	telegramState := widget.NewLabel("")
 	telegramState.Wrapping = fyne.TextWrapWord
-	telegramRoute := widget.NewSelect([]string{"Медиа (DC4 + резерв)", "Прямой (DC2 + DC4)", "Только резерв"}, nil)
-	telegramRouteIDs := map[string]string{"Медиа (DC4 + резерв)": "media", "Прямой (DC2 + DC4)": "direct", "Только резерв": "cloudflare"}
-	telegramRouteNames := map[string]string{"media": "Медиа (DC4 + резерв)", "direct": "Прямой (DC2 + DC4)", "cloudflare": "Только резерв"}
+	telegramRoute := widget.NewSelect([]string{"Медиа (DC4 + резерв)", "Прямой (DC2 + DC4)", "Только резерв", "WebSocket без HTTP/2"}, nil)
+	telegramRouteIDs := map[string]string{"Медиа (DC4 + резерв)": "media", "Прямой (DC2 + DC4)": "direct", "Только резерв": "cloudflare", "WebSocket без HTTP/2": "websocket"}
+	telegramRouteNames := map[string]string{"media": "Медиа (DC4 + резерв)", "direct": "Прямой (DC2 + DC4)", "cloudflare": "Только резерв", "websocket": "WebSocket без HTTP/2"}
 	applyTelegramRoute := widget.NewButton("Применить маршрут Telegram", nil)
 	telegramOpen := widget.NewButton("Подключить в Telegram", nil)
-	telegramCopy := widget.NewButton("Скопировать параметры", nil)
+	telegramCopy := widget.NewButton("Скопировать ссылку", nil)
 	report := widget.NewLabel("Нажмите «Проверить соединение».")
 	report.Wrapping = fyne.TextWrapWord
 	reportJSON := ""
@@ -209,7 +209,7 @@ func runDesktop() {
 			detail.SetText(fmt.Sprintf("%s · установлена версия %s, в окне %s · процессов движка: %d. Обновите службу, чтобы новые правила заработали.", s.Platform, installedVersionText, appVersion, s.EngineProcesses))
 			upgrade.Show()
 		} else {
-			detail.SetText(fmt.Sprintf("%s · версия %s · процессов движка: %d · выбрано сервисов: %d. Закрытие окна выключает службу.", s.Platform, appVersion, s.EngineProcesses, len(s.Services)))
+			detail.SetText(fmt.Sprintf("%s · %s\nЗакрытие окна выключает подключение.", s.Platform, appVersion))
 			upgrade.Hide()
 		}
 		if s.NeedsUpdate && !busy {
@@ -218,11 +218,11 @@ func runDesktop() {
 			upgrade.Disable()
 		}
 		if s.TelegramReady {
-			telegramState.SetText("Локальный прокси Telegram работает на 127.0.0.1. Для загрузки медиа Telegram должен быть подключён к нему.")
+			telegramState.SetText("Прокси запущен. Подключите его в Telegram.")
 		} else if s.Active && hasService(s.Services, "telegram") {
 			telegramState.SetText("Прокси Telegram не отвечает. Откройте проверку и восстановите службу.")
 		} else {
-			telegramState.SetText("Прокси Telegram выключен.")
+			telegramState.SetText("Прокси выключен.")
 		}
 		if s.DNSActive {
 			dnsState.SetText("Системный DNS подключён")
@@ -549,36 +549,31 @@ func runDesktop() {
 	}
 	rollback.OnTapped = func() { act(rollbackUpdate) }
 
-	youtubeSubtitle := "Если видео не идёт, проверьте видеосервер и смените профиль"
-	if runtime.GOOS == "linux" {
-		youtubeSubtitle = "«Стандарт» повторяет параметры работающего zapret на этом компьютере"
-	}
 	connectionTab := container.NewVScroll(container.NewVBox(
-		widget.NewCard("Состояние", "Служба и процессы", container.NewVBox(state, detail, primary, upgrade, refresh)),
-		widget.NewCard("Режим соединения", "Режим влияет на число попыток и разделение пакетов", container.NewVBox(mode, applyMode)),
-		widget.NewCard("YouTube", youtubeSubtitle, container.NewVBox(profile, applyProfile, autoYouTube, videoWarpState, videoWarp, stopVideoWarp)),
-		widget.NewCard("Telegram", "Подключите локальный прокси в Telegram Desktop", container.NewVBox(telegramState, telegramOpen, telegramCopy, telegramRoute, applyTelegramRoute)),
-		remove,
+		desktopSection("Подключение", state, detail, container.NewBorder(nil, nil, nil, refresh, primary), upgrade),
+		desktopSection("YouTube", profile, container.NewGridWithColumns(2, applyProfile, autoYouTube), widget.NewAccordion(widget.NewAccordionItem("Видеомаршрут", container.NewVBox(videoWarpState, videoWarp, stopVideoWarp)))),
+		desktopSection("Telegram", telegramState, container.NewGridWithColumns(2, telegramOpen, telegramCopy), telegramRoute, applyTelegramRoute),
 	))
 	servicesTab := container.NewBorder(container.NewVBox(serviceSearch, container.NewHBox(selectDefault, selectAll), serviceSummary), applyServices, nil, nil, container.NewVScroll(serviceList))
 	settingsTab := container.NewVScroll(container.NewVBox(
-		widget.NewCard("Свои домены", "Укажите адреса, которые нужно обрабатывать", customDomains),
-		widget.NewCard("Исключения", "Не обрабатывать эти адреса", excludeDomains),
-		widget.NewCard("Профили", "Discord и остальные сервисы", container.NewVBox(widget.NewLabel("Discord"), discordProfile, autoDiscord, widget.NewLabel("Остальные сервисы"), genericProfile)),
-		autoHostlist, gameMode, autoUpdate, saveSettings,
+		desktopSection("Свои домены", customDomains),
+		desktopSection("Исключения", excludeDomains),
+		desktopSection("Режим", mode, applyMode),
+		desktopSection("Профили", widget.NewLabel("Discord"), discordProfile, autoDiscord, widget.NewLabel("Остальные сервисы"), genericProfile),
+		autoHostlist, gameMode, autoUpdate, saveSettings, widget.NewSeparator(), remove,
 	))
 	dnsTab := container.NewVScroll(container.NewVBox(widget.NewCard("Свой DNS", "DoH или DoT", container.NewVBox(
 		widget.NewLabel("Вставьте HTTPS ссылку DoH или tls://имя-сервера для DoT. При сбое запросы пойдут через прежние DNS без шифрования."), dnsInput, dnsEnable, dnsState, applyDNS,
 	))))
 	checkTab := container.NewBorder(container.NewVBox(checkConnection, copyReport, repair, checkUpdates, installUpdate, rollback), nil, nil, nil, container.NewVScroll(report))
 	tabs := container.NewAppTabs(
-		container.NewTabItem("Управление", connectionTab),
-		container.NewTabItem("Сервисы", servicesTab),
-		container.NewTabItem("Настройки", settingsTab),
-		container.NewTabItem("DNS", dnsTab),
-		container.NewTabItem("Проверка", checkTab),
+		container.NewTabItemWithIcon("Подключение", theme.HomeIcon(), connectionTab),
+		container.NewTabItemWithIcon("Сервисы", theme.ListIcon(), servicesTab),
+		container.NewTabItemWithIcon("Настройки", theme.SettingsIcon(), settingsTab),
+		container.NewTabItemWithIcon("DNS", theme.ComputerIcon(), dnsTab),
+		container.NewTabItemWithIcon("Проверка", theme.SearchIcon(), checkTab),
 	)
-	w.SetContent(tabs)
+	w.SetContent(container.NewBorder(desktopHeader(), nil, nil, nil, container.NewPadded(tabs)))
 	renderServiceList("")
 	updateView(status, true)
 	refreshDone := make(chan struct{})

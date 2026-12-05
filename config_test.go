@@ -99,3 +99,15 @@ func TestYoutubeProfileSurvivesUpdateAndRejectsUnknownValues(t *testing.T) {
 		t.Fatal("invalid profile changed the configuration")
 	}
 }
+
+func TestYoutubeWSProfilesPersistWithoutChangingOtherSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	for _, profile := range []string{"ws", "ws-split", "standard"} {
+		if err := saveYoutubeProfile(path, profile); err != nil {
+			t.Fatal(err)
+		}
+		if got := loadConfig(path).YoutubeProfile; got != profile {
+			t.Fatalf("profile lost: %s", got)
+		}
+	}
+}
