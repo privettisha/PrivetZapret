@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	userpkg "os/user"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"golang.org/x/net/proxy"
@@ -57,47 +56,6 @@ func youtubeWarpConnected() bool {
 	}
 	mode, status, err := warpSnapshot()
 	return err == nil && mode == "proxy" && status == "Connected"
-}
-
-func runWarpCLI(args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "warp-cli", args...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		message := strings.TrimSpace(string(out))
-		if len(message) > 300 {
-			message = message[:300]
-		}
-		return nil, fmt.Errorf("warp-cli %s: %w: %s", strings.Join(args, " "), err, message)
-	}
-	return out, nil
-}
-
-func warpSnapshot() (mode, status string, err error) {
-	settings, err := runWarpCLI("-j", "settings")
-	if err != nil {
-		return "", "", err
-	}
-	var s struct {
-		Settings struct {
-			Mode string `json:"operation_mode"`
-		} `json:"settings"`
-	}
-	if err := json.Unmarshal(settings, &s); err != nil {
-		return "", "", err
-	}
-	state, err := runWarpCLI("-j", "status")
-	if err != nil {
-		return "", "", err
-	}
-	var q struct {
-		Status string `json:"status"`
-	}
-	if err := json.Unmarshal(state, &q); err != nil {
-		return "", "", err
-	}
-	return s.Settings.Mode, q.Status, nil
 }
 
 func startYouTubeWarp() error {

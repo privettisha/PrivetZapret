@@ -64,3 +64,13 @@ func TestWSProbeRetriesOnlyNetworkFailure(t *testing.T) {
 		t.Fatal("HTTP denial must not be hidden by retry")
 	}
 }
+
+func TestServiceAPIsRejectErrorsAsSuccess(t *testing.T) {
+	for _, url := range []string{spotifyResolverProbeURL, "https://discord.com/api/v10/gateway"} {
+		for _, code := range []int{401, 403, 429, 500} {
+			if usableProbe("spotify", url, EndpointCheck{Reachable: true, HTTPCode: code}) {
+				t.Fatalf("API error %d counted as success", code)
+			}
+		}
+	}
+}

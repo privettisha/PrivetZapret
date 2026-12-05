@@ -65,3 +65,48 @@ func TestProvenWindowsStrategyUsesWorkingProfileWithoutLinuxMark(t *testing.T) {
 		t.Fatal("Windows profile contains Linux NFQUEUE mark")
 	}
 }
+
+func TestLegacyServiceProfilesActuallyChangeStrategies(t *testing.T) {
+	dir := t.TempDir()
+	if err := extractCommon(dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"discord", "spotify"} {
+		variants := map[string]bool{}
+		for _, profile := range []string{"standard", "split", "alternative"} {
+			cfg := Config{YoutubeProfile: "standard", Services: []string{"youtube", id}, Profiles: map[string]string{id: profile}, ExcludeDomains: []string{"example.org"}}
+			if err := writeSelectedHostlistsConfig(dir, cfg); err != nil {
+				t.Fatal(err)
+			}
+			args := provenLinuxStrategyArgs(dir, cfg)
+			joined := strings.Join(args, " ")
+			if variants[joined] {
+				t.Fatalf("%s profile %s has no effect", id, profile)
+			}
+			variants[joined] = true
+			if out, err := exec.Command("payload/linux/nfqws", append([]string{"--dry-run", "--qnum=300"}, args...)...).CombinedOutput(); err != nil {
+				t.Fatalf("%s/%s: %v %s", id, profile, err, out)
+			}
+			if profile != "standard" {
+				serviceAt := strings.Index(joined, "selected-"+id+".txt")
+				allAt := strings.Index(joined, "selected-all.txt")
+				if serviceAt < 0 || serviceAt >= allAt {
+					t.Fatal("broad profile shadows the service override")
+				}
+			}
+		}
+	}
+}
+
+func TestTCPOnlyServiceSelectsEngineWithQUICDrop(t *testing.T) {
+	for _, id := range []string{"discord", "spotify"} {
+		cfg := Config{YoutubeProfile: "standard", Services: []string{"youtube", id}, Profiles: map[string]string{id: "tcp"}}
+		if useProvenEngine(cfg) {
+			t.Fatalf("%s uses engine without QUIC drop", id)
+		}
+		args := strings.Join(strategyArgsConfig("/tmp", cfg), " ")
+		if !strings.Contains(args, "--lua-desync=drop") {
+			t.Fatal("TCP-only profile has no drop")
+		}
+	}
+}

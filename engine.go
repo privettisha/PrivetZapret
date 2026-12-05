@@ -20,6 +20,7 @@ var commonFiles = []string{
 	"quic_initial_www_google_com.bin",
 	"youtube.txt",
 	"discord.txt",
+	"discord_voice.bin",
 	"telegram.txt",
 	"ZAPRET2-LICENSE.txt",
 	"TG-WS-PROXY-LICENSE.txt",
@@ -88,7 +89,9 @@ func strategyArgsConfig(dir string, cfg Config) []string {
 		"--lua-init=@" + p("zapret-antidpi.lua"),
 		"--lua-init=fake_default_tls = tls_mod(fake_default_tls,'rnd,rndsni')",
 		"--blob=quic_google:" + p("quic_initial_www_google_com.bin"),
+		"--blob=discord_voice:" + p("discord_voice.bin"),
 	}
+	args = append(args, warpBypassProfile()...)
 	if youtubeWSEnabled(cfg) {
 		// Flowseal 2.0.0: run before the media TLS profile. SYN packets have
 		// no L7 classification; hostname caching lets retries match this rule.
@@ -162,6 +165,9 @@ func strategyArgsConfig(dir string, cfg Config) []string {
 	}
 	if hasService(cfg.Services, "discord") {
 		fake, splitMode, quic := profileStrategy(cfg.Profiles["discord"], repeats, split)
+		if cfg.Profiles["discord"] == "split" {
+			splitMode = "multisplit:pos=1:seqovl=681:seqovl_pattern=fake_default_tls"
+		}
 		args = append(args,
 			// Discord falls back to these HTTPS ports for media and gateway
 			// connections.  Limiting the profile to 443 leaves the desktop client
@@ -190,7 +196,7 @@ func strategyArgsConfig(dir string, cfg Config) []string {
 			// hostname, so they need their own narrow port/protocol profile.
 			"--filter-udp=19294-19344,50000-50100", "--filter-l7=stun,discord", proxyExcludes,
 			"--payload=stun,discord_ip_discovery",
-			"--lua-desync=fake:blob=0x00000000000000000000000000000000:repeats=6",
+			"--lua-desync=fake:blob=discord_voice:repeats=6",
 			"--new")
 	}
 	if hasService(cfg.Services, "telegram") {
@@ -287,4 +293,12 @@ func hasGenericServices(services []string) bool {
 
 func youtubeWSEnabled(cfg Config) bool {
 	return hasService(cfg.Services, "youtube") && (cfg.YoutubeProfile == "ws" || cfg.YoutubeProfile == "ws-split")
+}
+
+// Cloudflare's documented tunnel ingress ranges. Leave the outer encrypted
+// connection untouched, including MASQUE over UDP/TCP 443.
+const warpIngressIPs = "162.159.192.0/24,162.159.193.0/24,162.159.197.0/24,2606:4700:100::/48,2606:4700:102::/48"
+
+func warpBypassProfile() []string {
+	return []string{"--filter-tcp=443", "--filter-udp=443", "--ipset-ip=" + warpIngressIPs, "--new"}
 }

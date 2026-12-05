@@ -152,6 +152,8 @@ func runDesktop() {
 	autoUpdate := widget.NewCheck("Автоматические обновления", nil)
 	discordProfile := widget.NewSelect([]string{"Стандарт", "Разделение", "Альтернативный", "Без QUIC"}, nil)
 	genericProfile := widget.NewSelect([]string{"Стандарт", "Разделение", "Альтернативный", "Без QUIC"}, nil)
+	spotifyProfile := widget.NewSelect([]string{"Стандарт", "Разделение", "Альтернативный", "Без QUIC"}, nil)
+	autoSpotify := widget.NewButton("Подобрать профиль Spotify", nil)
 	saveSettings := widget.NewButton("Сохранить настройки", nil)
 	autoDiscord := widget.NewButton("Подобрать профиль Discord", nil)
 	dnsInput := widget.NewEntry()
@@ -180,6 +182,18 @@ func runDesktop() {
 	rollback := widget.NewButton("Откатить обновление", nil)
 	installUpdate.Hide()
 
+	warpState := widget.NewLabel("Проверка WARP…")
+	warpState.Wrapping = fyne.TextWrapWord
+	warpConnect := widget.NewButton("Включить WARP", nil)
+	warpConnect.Importance = widget.HighImportance
+	warpDisconnect := widget.NewButton("Выключить WARP", nil)
+	warpDownload := widget.NewButton("Скачать Cloudflare WARP", func() {
+		if runtime.GOOS == "windows" {
+			platformOpenBrowser("https://developers.cloudflare.com/warp-client/get-started/windows/")
+		} else {
+			platformOpenBrowser("https://developers.cloudflare.com/warp-client/get-started/linux/")
+		}
+	})
 	busy := false
 	updateView := func(s Status, loadFields bool) {
 		status = s
@@ -247,12 +261,27 @@ func runDesktop() {
 			gameMode.SetChecked(s.GameMode)
 			autoUpdate.SetChecked(s.AutoUpdate)
 			discordProfile.SetSelected(profileNames[s.Profiles["discord"]])
+			spotifyProfile.SetSelected(profileNames[s.Profiles["spotify"]])
+			if spotifyProfile.Selected == "" {
+				spotifyProfile.SetSelected("Стандарт")
+			}
 			genericProfile.SetSelected(profileNames[s.Profiles["generic"]])
 			if discordProfile.Selected == "" {
 				discordProfile.SetSelected("Стандарт")
 			}
 			if genericProfile.Selected == "" {
 				genericProfile.SetSelected("Стандарт")
+			}
+		}
+		if busy {
+			warpConnect.Disable()
+			warpDisconnect.Disable()
+		} else {
+			warpConnect.Enable()
+			if fullWarp.owned() {
+				warpDisconnect.Enable()
+			} else {
+				warpDisconnect.Disable()
 			}
 		}
 		if busy {
@@ -292,6 +321,11 @@ func runDesktop() {
 			autoYouTube.Enable()
 		} else {
 			autoYouTube.Disable()
+		}
+		if s.Active && !busy && hasService(s.Services, "spotify") {
+			autoSpotify.Enable()
+		} else {
+			autoSpotify.Disable()
 		}
 		if runtime.GOOS == "windows" {
 			videoWarpState.SetText("Запасной маршрут WARP пока доступен только в версии для Arch Linux.")
@@ -340,6 +374,7 @@ func runDesktop() {
 			applyMode.Disable()
 			applyProfile.Disable()
 			autoYouTube.Disable()
+			autoSpotify.Disable()
 			autoDiscord.Disable()
 			applyServices.Disable()
 			applyDNS.Disable()
@@ -409,7 +444,10 @@ func runDesktop() {
 				updateView(status, false)
 				go func() {
 					clearLease()
-					err := platformRemove()
+					err := fullWarp.disconnect()
+					if err == nil {
+						err = platformRemove()
+					}
 					fyne.Do(func() {
 						if err == nil {
 							a.Quit()
@@ -423,6 +461,17 @@ func runDesktop() {
 			}
 		}, w)
 	}
+	warpConnect.OnTapped = func() {
+		act(func() error {
+			if youtubeWarpOwned() {
+				if err := stopYouTubeWarp(); err != nil {
+					return err
+				}
+			}
+			return fullWarp.connect()
+		})
+	}
+	warpDisconnect.OnTapped = func() { act(fullWarp.disconnect) }
 	refresh.OnTapped = func() { updateView(platformStatus(), false) }
 	applyMode.OnTapped = func() { selected := modeIDs[mode.Selected]; act(func() error { return platformSetMode(selected) }) }
 	applyProfile.OnTapped = func() {
@@ -458,9 +507,11 @@ func runDesktop() {
 			cfg.Profiles = make(map[string]string)
 		}
 		cfg.Profiles["discord"] = profileIDs[discordProfile.Selected]
+		cfg.Profiles["spotify"] = profileIDs[spotifyProfile.Selected]
 		cfg.Profiles["generic"] = profileIDs[genericProfile.Selected]
 		act(func() error { return platformApplyConfig(cfg) })
 	}
+	autoSpotify.OnTapped = func() { act(func() error { _, err := autoTune("spotify"); return err }) }
 	autoDiscord.OnTapped = func() { act(func() error { _, err := autoTune("discord"); return err }) }
 	applyDNS.OnTapped = func() {
 		endpoint, enabled := strings.TrimSpace(dnsInput.Text), dnsEnable.Checked
@@ -499,6 +550,7 @@ func runDesktop() {
 				}
 				human := fmt.Sprintf("Служба: %s\nПроцессы движка: %d\nYouTube: %s\nВидеосервер Googlevideo напрямую: %s\nTelegram-прокси: %s\nНедавние ошибки медиа Telegram: %d\nСистемный DNS: %s\nДругие фильтры: %s\nVPN: %s",
 					yesNo(result.Active), result.EngineProcesses, endpoint("youtube"), endpoint("video_server"), yesNo(result.TelegramReady), result.TelegramMediaErrors, yesNo(result.DNSActive), strings.Join(result.Conflicts, ", "), strings.Join(result.VPNInterfaces, ", "))
+				human += "\nDiscord: " + endpoint("discord_gateway") + "\nМедиа Discord: " + endpoint("discord_media") + "\nSpotify: " + endpoint("spotify_resolver") + "\nАудиосервер Spotify: " + endpoint("spotify_media")
 				if result.YouTubeWarpConnected {
 					human += "\nВидеосервер через WARP: " + endpoint("video_server_via_warp")
 				}
@@ -559,7 +611,7 @@ func runDesktop() {
 		desktopSection("Свои домены", customDomains),
 		desktopSection("Исключения", excludeDomains),
 		desktopSection("Режим", mode, applyMode),
-		desktopSection("Профили", widget.NewLabel("Discord"), discordProfile, autoDiscord, widget.NewLabel("Остальные сервисы"), genericProfile),
+		desktopSection("Профили", widget.NewLabel("Discord"), discordProfile, autoDiscord, widget.NewLabel("Spotify"), spotifyProfile, autoSpotify, widget.NewLabel("Остальные сервисы"), genericProfile),
 		autoHostlist, gameMode, autoUpdate, saveSettings, widget.NewSeparator(), remove,
 	))
 	dnsTab := container.NewVScroll(container.NewVBox(widget.NewCard("Свой DNS", "DoH или DoT", container.NewVBox(
@@ -571,6 +623,7 @@ func runDesktop() {
 		container.NewTabItemWithIcon("Сервисы", theme.ListIcon(), servicesTab),
 		container.NewTabItemWithIcon("Настройки", theme.SettingsIcon(), settingsTab),
 		container.NewTabItemWithIcon("DNS", theme.ComputerIcon(), dnsTab),
+		container.NewTabItem("WARP", container.NewVScroll(desktopSection("Cloudflare WARP", widget.NewLabel("WARP работает вместе с PrivetZapret и сохраняет системный DNS."), warpState, container.NewGridWithColumns(2, warpConnect, warpDisconnect), warpDownload))),
 		container.NewTabItemWithIcon("Проверка", theme.SearchIcon(), checkTab),
 	)
 	w.SetContent(container.NewBorder(desktopHeader(), nil, nil, nil, container.NewPadded(tabs)))
@@ -586,7 +639,8 @@ func runDesktop() {
 				return
 			case <-ticker.C:
 				latest := platformStatus()
-				fyne.Do(func() { updateView(latest, false) })
+				warpText := fullWarpStatus()
+				fyne.Do(func() { updateView(latest, false); warpState.SetText(warpText) })
 			}
 		}
 	}()
@@ -600,7 +654,8 @@ func runDesktop() {
 		state.SetText("Выключение…")
 		go func() {
 			var err error
-			if needsStop {
+			err = fullWarp.disconnect()
+			if err == nil && needsStop {
 				err = platformStop()
 			}
 			fyne.Do(func() {

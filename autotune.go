@@ -88,15 +88,18 @@ func autoTune(service string) (string, error) {
 			urls = []string{soundcloudMediaProbeURL, "https://soundcloud.com/"}
 		}
 		if service == "discord" {
-			urls = []string{"https://discord.com/api/v10/gateway"}
+			urls = []string{"https://discord.com/api/v10/gateway", discordMediaProbeURL}
+		}
+		if service == "spotify" {
+			urls = []string{spotifyResolverProbeURL, "https://accounts.spotify.com/", spotifyMediaProbeURL}
 		}
 		score := 0
-		mediaReady := service != "youtube" && service != "soundcloud"
+		mediaReady := service != "youtube" && service != "soundcloud" && service != "spotify"
 		for _, url := range urls {
 			check := autoTuneProbe(client, url, service == "youtube" && youtubeWSEnabled(cfg))
 			if usableProbe(service, url, check) {
 				score++
-				if service == "youtube" && url == youtubeMediaProbeURL || service == "soundcloud" && url == soundcloudMediaProbeURL {
+				if service == "youtube" && url == youtubeMediaProbeURL || service == "soundcloud" && url == soundcloudMediaProbeURL || service == "spotify" && url == spotifyMediaProbeURL {
 					mediaReady = true
 				}
 			}
@@ -104,7 +107,7 @@ func autoTune(service string) (string, error) {
 		if !mediaReady {
 			continue
 		}
-		if (service == "youtube" || service == "soundcloud") && score != len(urls) {
+		if (service == "youtube" || service == "soundcloud" || service == "spotify" || service == "discord") && score != len(urls) {
 			// A working CDN alone is not enough if the service's own site fails.
 			continue
 		}
@@ -147,6 +150,9 @@ func autoTune(service string) (string, error) {
 func usableProbe(service, url string, check EndpointCheck) bool {
 	if !check.Reachable {
 		return false
+	}
+	if url == spotifyResolverProbeURL || url == "https://discord.com/api/v10/gateway" {
+		return check.HTTPCode == 200
 	}
 	if url == youtubeMediaProbeURL || url == youtubeWarpMediaProbeURL {
 		// The CDN root normally has no video token, so a 404 still proves

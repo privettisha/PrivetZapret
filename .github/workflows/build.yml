@@ -40,6 +40,18 @@ jobs:
             --lua-desync=wssize_compensate --in-range=x \
             --lua-desync=wssize:wsize=1:scale=1 --payload=tls_client_hello \
             --lua-desync=multidisorder:pos=1,midsld-1:ip_id=zero
+      - name: Validate Windows legacy service profiles
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          for method in fake,multisplit fake,multidisorder; do
+            payload/windows/classic/winws.exe --dry-run --wf-tcp=443 \
+              --filter-tcp=443 --filter-udp=443 \
+              --ipset-ip=162.159.192.0/24,162.159.193.0/24,162.159.197.0/24,2606:4700:100::/48,2606:4700:102::/48 --new \
+              --filter-tcp=443 --hostlist-domains=discord.com,spotify.com \
+              --dpi-desync="$method" --dpi-desync-split-pos=1,midsld \
+              --dpi-desync-fooling=md5sig,badseq --dpi-desync-repeats=4
+          done
       - name: Fetch pinned TG WS Proxy source
         shell: bash
         run: |

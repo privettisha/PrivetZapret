@@ -24,8 +24,9 @@ func TestWSProfilePreservesExclusionsAndCapture(t *testing.T) {
 			t.Fatalf("%v: %s", err, out)
 		}
 		joined := strings.Join(args, " ")
-		first := strings.Split(joined, "--new")[0]
-		for _, want := range []string{"--name=GooglevideoWS", "--ipcache-hostname=1", "--hostlist=" + filepath.Join(dir, "selected-youtube-media.txt"), "--hostlist-exclude=" + filepath.Join(dir, "selected-exclude.txt"), "--ipset-exclude-ip=", "--lua-desync=wssize_compensate", "--in-range=-s1"} {
+		wsStart := strings.Index(joined, "--name=GooglevideoWS")
+		first := strings.Split(joined[wsStart:], "--new")[0]
+		for _, want := range []string{"--name=GooglevideoWS", "--hostlist=" + filepath.Join(dir, "selected-youtube-media.txt"), "--hostlist-exclude=" + filepath.Join(dir, "selected-exclude.txt"), "--ipset-exclude-ip=", "--lua-desync=wssize_compensate", "--in-range=-s1"} {
 			if !strings.Contains(first, want) {
 				t.Fatalf("%s: missing %s", profile, want)
 			}

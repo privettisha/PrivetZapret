@@ -22,10 +22,23 @@ func provenLinuxStrategyArgs(dir string, cfg Config) []string {
 	if len(cfg.ExcludeDomains) > 0 {
 		exclude = append(exclude, "--hostlist-exclude="+filepath.Join(dir, "selected-exclude.txt"))
 	}
-	args := []string{
-		"--dpi-desync-fwmark=0x40000000",
-		"--filter-udp=443", "--hostlist=" + all,
+	args := []string{"--dpi-desync-fwmark=0x40000000"}
+	args = append(args, warpBypassProfile()...)
+	// Put per-service overrides before the broad standard YouTube rule.
+	// Previously the UI saved these profiles but the legacy engine ignored them.
+	for _, id := range normalizeServices(cfg.Services) {
+		if id == "youtube" || id == "telegram" {
+			continue
+		}
+		profile := cfg.Profiles[id]
+		if profile == "" {
+			profile = cfg.Profiles["generic"]
+		}
+		if profile != "" && profile != "standard" {
+			args = appendLegacyServiceProfile(args, dir, id, profile, tcpRepeats, exclude)
+		}
 	}
+	args = append(args, "--filter-udp=443", "--hostlist="+all)
 	args = append(args, exclude...)
 	args = append(args,
 		"--dpi-desync=fake",
@@ -37,8 +50,8 @@ func provenLinuxStrategyArgs(dir string, cfg Config) []string {
 		args = append(args,
 			"--filter-udp=19294-19344,50000-50100", "--filter-l7=discord,stun",
 			"--dpi-desync=fake", "--dpi-desync-repeats=6",
-			"--dpi-desync-fake-discord="+fakeQUIC,
-			"--dpi-desync-fake-stun="+fakeQUIC,
+			"--dpi-desync-fake-discord="+filepath.Join(dir, "discord_voice.bin"),
+			"--dpi-desync-fake-stun="+filepath.Join(dir, "discord_voice.bin"),
 			"--new",
 			"--filter-tcp=2053,2083,2087,2096,8443", "--hostlist-domains=discord.media",
 			"--dpi-desync=hostfakesplit", fmt.Sprintf("--dpi-desync-repeats=%d", tcpRepeats),
@@ -74,4 +87,41 @@ func provenWindowsStrategyArgs(dir string, cfg Config) []string {
 	}
 	// The NFQUEUE mark is Linux-specific and must not be sent to winws.
 	return append(args, provenLinuxStrategyArgs(dir, cfg)[1:]...)
+}
+
+func appendLegacyServiceProfile(args []string, dir, id, profile string, repeats int, exclude []string) []string {
+	ports := "443"
+	if id == "discord" {
+		ports = "443,2053,2083,2087,2096,8443"
+	}
+	list := "--hostlist=" + filepath.Join(dir, "selected-"+id+".txt")
+	args = append(args, "--filter-tcp="+ports, list)
+	args = append(args, exclude...)
+	method, position := "fake,multidisorder", "midsld"
+	if profile == "split" {
+		method, position = "fake,multisplit", "1,midsld"
+	}
+	args = append(args, "--dpi-desync="+method, "--dpi-desync-split-pos="+position,
+		"--dpi-desync-fooling=md5sig,badseq", fmt.Sprintf("--dpi-desync-repeats=%d", repeats), "--new",
+		"--filter-udp=443", list)
+	args = append(args, exclude...)
+	args = append(args, "--dpi-desync=fake", "--dpi-desync-fake-quic="+filepath.Join(dir, "quic_initial_www_google_com.bin"), fmt.Sprintf("--dpi-desync-repeats=%d", repeats))
+	return append(args, "--new")
+}
+
+func useProvenEngine(cfg Config) bool {
+	if !hasService(cfg.Services, "youtube") || normalizeYoutubeProfile(cfg.YoutubeProfile) != "standard" {
+		return false
+	}
+	// zapret1 has no drop action. A service's explicit TCP-only profile needs
+	// zapret2, otherwise the UI would promise a QUIC fallback that never runs.
+	if cfg.Profiles["generic"] == "tcp" || cfg.Profiles["custom"] == "tcp" {
+		return false
+	}
+	for _, id := range cfg.Services {
+		if cfg.Profiles[id] == "tcp" {
+			return false
+		}
+	}
+	return true
 }

@@ -23,6 +23,9 @@ const youtubeMediaProbeURL = "https://rr2---sn-ug5onuxaxjvh-v8cz.googlevideo.com
 // service can assign a different CDN to every network and video.
 const youtubeWarpMediaProbeURL = "https://rr3---sn-ojnpo5-ci.googlevideo.com/"
 const youtubeMappingProbeURL = "https://redirector.googlevideo.com/report_mapping"
+const spotifyMediaProbeURL = "https://audio-ak-spotify-com.akamaized.net/"
+const spotifyResolverProbeURL = "https://apresolve.spotify.com/?type=accesspoint&type=dealer&type=spclient"
+const discordMediaProbeURL = "https://cdn.discordapp.com/"
 const soundcloudMediaProbeURL = "https://cf-media.sndcdn.com/"
 
 func connectivityCheck() map[string]EndpointCheck {
@@ -36,6 +39,10 @@ func connectivityCheck() map[string]EndpointCheck {
 		"video_server":            youtubeMediaProbeURL,
 		"video_mapping":           youtubeMappingProbeURL,
 		"soundcloud_media_server": soundcloudMediaProbeURL,
+		"spotify_resolver":        spotifyResolverProbeURL,
+		"spotify_media":           spotifyMediaProbeURL,
+		"discord_gateway":         "https://discord.com/api/v10/gateway",
+		"discord_media":           discordMediaProbeURL,
 	}
 	checks := make(map[string]EndpointCheck, len(targets))
 	results := make(chan struct {

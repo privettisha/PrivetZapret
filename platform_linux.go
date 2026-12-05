@@ -498,7 +498,7 @@ func runLinuxDaemon() error {
 	}
 	engine := "nfqws2"
 	args := append([]string{"--qnum=300"}, strategyArgsConfig(linuxInstallDir, cfg)...)
-	if hasService(cfg.Services, "youtube") && normalizeYoutubeProfile(cfg.YoutubeProfile) == "standard" {
+	if useProvenEngine(cfg) {
 		engine = "nfqws"
 		args = append([]string{"--qnum=300"}, provenLinuxStrategyArgs(linuxInstallDir, cfg)...)
 	}
@@ -693,3 +693,5 @@ func platformOpenBrowser(url string) {
 	}
 	_ = exec.Command("xdg-open", url).Start()
 }
+
+func platformQuietCommand(cmd *exec.Cmd) {}

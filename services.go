@@ -67,7 +67,8 @@ var serviceCatalog = []ServiceDefinition{
 		"github.com", "githubusercontent.com", "githubassets.com", "github.io",
 	}},
 	{ID: "spotify", Name: "Spotify", Category: "Медиа и сообщества", Description: "Сайт и медиа", Domains: []string{
-		"spotify.com", "scdn.co", "spotifycdn.com", "spotifycdn.net",
+		"spotify.com", "spotify.net", "scdn.co", "spotifycdn.com", "spotifycdn.net",
+		"audio-ak-spotify-com.akamaized.net", "audio4-ak-spotify-com.akamaized.net",
 	}},
 	{ID: "instagram", Name: "Instagram", Category: "Социальные сети", Description: "Лента, Reels и медиа", Domains: []string{
 		"instagram.com", "cdninstagram.com", "ig.me", "fbcdn.net",

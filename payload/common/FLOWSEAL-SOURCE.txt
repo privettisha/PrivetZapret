@@ -4,3 +4,4 @@ Commit: 7c8937de28e0cf6534e565f2ee3820450018e7f0
 Files: wssize-compensate.lua, wssize-retry.lua (line endings normalized)
 Strategy: service.bat youtube_ws_status, ws-disorder and ws-disorder2
 License: FLOWSEAL-LICENSE.txt (MIT)
+Payload: discord_voice.bin from bin/ACTIVE_DISCORD_UDP.bin

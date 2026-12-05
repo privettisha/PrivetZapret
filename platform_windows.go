@@ -589,7 +589,7 @@ func (z *zapretService) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 		args = append(args, "--wf-tcp-empty=1", "--wf-raw-part=@"+filepath.Join(engineDir, "windivert_part.youtube_ws.txt"))
 	}
 	enginePath, engineWorkDir := filepath.Join(engineDir, "winws2.exe"), engineDir
-	if hasService(cfg.Services, "youtube") && normalizeYoutubeProfile(cfg.YoutubeProfile) == "standard" {
+	if useProvenEngine(cfg) {
 		args = provenWindowsStrategyArgs(engineDir, cfg)
 		enginePath, engineWorkDir = filepath.Join(windowsClassicDir(), "winws.exe"), windowsClassicDir()
 	} else {
@@ -749,3 +749,5 @@ func (z *zapretService) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 func platformOpenBrowser(url string) {
 	_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
 }
+
+func platformQuietCommand(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true} }
