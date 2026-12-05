@@ -44,6 +44,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: |
+          cp payload/windows/cygwin1.dll payload/windows/classic/cygwin1.dll
           for method in fake,multisplit fake,multidisorder; do
             payload/windows/classic/winws.exe --dry-run --wf-tcp=443 \
               --filter-tcp=443 --filter-udp=443 \
