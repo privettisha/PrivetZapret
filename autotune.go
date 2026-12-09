@@ -258,7 +258,9 @@ func usableProbe(service, url string, check EndpointCheck) bool {
 	if url == youtubeMediaProbeURL || url == youtubeWarpMediaProbeURL {
 		return check.HTTPCode >= 200 && check.HTTPCode < 300 || check.HTTPCode == 404
 	}
-	return check.HTTPCode >= 200 && check.HTTPCode < 300 || check.HTTPCode == 403 || check.HTTPCode == 404
+	// Login and site roots legitimately redirect (notably Spotify). The
+	// client does not follow them, so a 3xx still proves this host answered.
+	return check.HTTPCode >= 200 && check.HTTPCode < 400 || check.HTTPCode == 403 || check.HTTPCode == 404
 }
 
 func autoTuneProbe(client *http.Client, address string, retryHandshake bool) EndpointCheck {

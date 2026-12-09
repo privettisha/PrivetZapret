@@ -74,3 +74,17 @@ func TestServiceAPIsRejectErrorsAsSuccess(t *testing.T) {
 		}
 	}
 }
+
+func TestSiteRedirectsDoNotTriggerUnnecessaryProfileChanges(t *testing.T) {
+	for _, address := range []string{"https://accounts.spotify.com/", "https://soundcloud.com/"} {
+		if !usableProbe("spotify", address, EndpointCheck{Reachable: true, HTTPCode: 302}) {
+			t.Fatalf("normal login redirect rejected: %s", address)
+		}
+		if usableProbe("spotify", address, EndpointCheck{Reachable: true, HTTPCode: 429}) {
+			t.Fatal("rate limit reported as working")
+		}
+	}
+	if usableProbe("discord", "https://discord.com/api/v10/gateway", EndpointCheck{Reachable: true, HTTPCode: 302}) {
+		t.Fatal("API redirect accepted as valid API response")
+	}
+}
