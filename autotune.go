@@ -1,178 +1,275 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/http"
+	"reflect"
 	"time"
 )
 
+var errTuningChanged = errors.New("настройки или подключение изменились; подбор остановлен")
+
+type serviceHealth struct {
+	Healthy bool
+	Failure string
+}
+
+func serviceProbeURLs(service string) []string {
+	switch service {
+	case "youtube":
+		return []string{youtubeMediaProbeURL, "https://www.youtube.com/generate_204"}
+	case "discord":
+		return []string{"https://discord.com/api/v10/gateway", discordMediaProbeURL}
+	case "spotify":
+		return []string{spotifyResolverProbeURL, "https://accounts.spotify.com/", spotifyMediaProbeURL}
+	case "soundcloud":
+		return []string{soundcloudMediaProbeURL, "https://soundcloud.com/"}
+	}
+	return nil
+}
+
+func newProbeClient() *http.Client {
+	return &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{
+		Proxy: nil, DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
+		TLSHandshakeTimeout: 2 * time.Second, DisableKeepAlives: true,
+	}, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+// Across all checks, at most three public test connections are in flight.
+// No cookies, user URLs, or browsing history are examined.
+var probeSlots = make(chan struct{}, 3)
+
+func probeService(ctx context.Context, cfg Config, service string) serviceHealth {
+	urls := serviceProbeURLs(service)
+	if len(urls) == 0 {
+		return serviceHealth{Failure: "unsupported"}
+	}
+	client := newProbeClient()
+	defer client.CloseIdleConnections()
+	results := make(chan EndpointCheck, len(urls))
+	for _, address := range urls {
+		go func(address string) {
+			check := autoTuneProbeContext(ctx, client, address, service == "youtube" && youtubeWSEnabled(cfg))
+			if usableProbe(service, address, check) {
+				check.Failure = ""
+			} else if check.Reachable {
+				check.Failure = "http"
+			}
+			results <- check
+		}(address)
+	}
+	priority := map[string]int{"": 0, "tls": 1, "tcp": 2, "connect": 2, "http": 3, "certificate": 4, "dns": 5, "canceled": 6}
+	health := serviceHealth{Healthy: true}
+	for range urls {
+		check := <-results
+		if check.Failure != "" {
+			health.Healthy = false
+			if priority[check.Failure] > priority[health.Failure] {
+				health.Failure = check.Failure
+			}
+		}
+	}
+	return health
+}
+
+func currentServiceProfile(cfg Config, service string) string {
+	if service == "youtube" {
+		return normalizeYoutubeProfile(cfg.YoutubeProfile)
+	}
+	if value := cfg.Profiles[service]; value != "" {
+		return value
+	}
+	if value := cfg.Profiles["generic"]; value != "" {
+		return value
+	}
+	return "standard"
+}
+
+func withServiceProfile(cfg Config, service, profile string) Config {
+	cfg.Profiles = normalizeProfiles(cfg.Profiles)
+	if service == "youtube" {
+		cfg.YoutubeProfile = profile
+	} else {
+		cfg.Profiles[service] = profile
+	}
+	return cfg
+}
+
+type tuneEnvironment struct {
+	Load     func() Config
+	Ready    func() bool
+	Network  func() string
+	Apply    func(Config) error
+	Validate func(context.Context, Config) error
+	Probe    func(context.Context, Config, string) serviceHealth
+	History  string
+}
+
+func desktopTuneEnvironment() tuneEnvironment {
+	return tuneEnvironment{
+		Load:    func() Config { return loadConfig(platformConfigPath()) },
+		Ready:   func() bool { s := platformStatus(); return s.Active && !s.NeedsUpdate },
+		Network: networkFingerprint, Apply: platformApplyConfig, Validate: validateStrategy,
+		Probe: probeService, History: profileHistoryPath(),
+	}
+}
+
 func autoTune(service string) (string, error) {
-	status := platformStatus()
-	if !status.Active {
-		return "", errors.New("сначала запустите PrivetZapret")
+	return tuneService(context.Background(), service, desktopTuneEnvironment(), 0)
+}
+
+// A zero budget is a manual request. Automatic recovery has a small budget;
+// its caller serializes mutations with all desktop actions.
+func tuneService(ctx context.Context, service string, env tuneEnvironment, budget int) (chosen string, err error) {
+	if !env.Ready() {
+		return "", errors.New("сначала запустите актуальную версию PrivetZapret")
 	}
-	if !hasService(status.Services, service) {
-		return "", errors.New("сервис не выбран")
+	original := env.Load()
+	current := currentServiceProfile(original, service)
+	if !hasService(original.Services, service) || len(serviceProbeURLs(service)) == 0 {
+		return current, errors.New("сервис не выбран или не поддерживает подбор")
 	}
-	def, ok := serviceByID(service)
-	if !ok {
-		return "", errors.New("неизвестный сервис")
+	network := env.Network()
+	if network == "" {
+		return current, errors.New("нет активного подключения к интернету")
 	}
-	original := loadConfig(platformConfigPath())
-	current := original.Profiles[service]
-	if current == "" {
-		current = original.Profiles["generic"]
+	active := original
+	changed, committed := false, false
+	applyFailed := false
+	defer func() {
+		if changed && !committed {
+			// An external configuration edit wins. The UI itself serializes
+			// all actions, but a second process must not lose its settings.
+			if !applyFailed && !reflect.DeepEqual(env.Load(), active) {
+				err = errors.Join(err, errTuningChanged)
+				return
+			}
+			if restoreErr := env.Apply(original); restoreErr != nil {
+				err = errors.Join(err, errors.New("не удалось вернуть прежние настройки: "+restoreErr.Error()))
+			}
+		}
+	}()
+	unchanged := func() bool { return env.Ready() && reflect.DeepEqual(env.Load(), active) && env.Network() == network }
+	baseline := env.Probe(ctx, original, service)
+	rememberProfile(env.History, network, service, current, baseline, time.Now())
+	if ctx.Err() != nil {
+		return current, ctx.Err()
 	}
-	if service == "youtube" {
-		current = original.YoutubeProfile
+	if baseline.Healthy {
+		return current, nil
 	}
-	if service == "discord" {
-		current = original.Profiles["discord"]
+	if baseline.Failure != "tls" && baseline.Failure != "tcp" && baseline.Failure != "connect" {
+		return current, errors.New(failureExplanation(baseline.Failure))
 	}
-	if current == "" {
-		current = "standard"
+	var guards []string
+	for _, other := range original.Services {
+		if other != service && len(serviceProbeURLs(other)) > 0 && env.Probe(ctx, original, other).Healthy {
+			guards = append(guards, other)
+		}
 	}
-	choices := []string{current, "standard", "split", "alternative", "tcp"}
-	if service == "youtube" {
-		choices = append([]string{current, "ws", "ws-split"}, choices[1:]...)
-	}
-	best, bestScore := current, -1
-	activeProfile := current
-	applied := false
-	seen := make(map[string]bool)
-	for _, profile := range choices {
-		if seen[profile] {
+	attempts := 0
+	for _, profile := range rankedProfiles(env.History, network, service, current, time.Now()) {
+		if budget > 0 && attempts >= budget {
+			break
+		}
+		if ctx.Err() != nil {
+			return current, ctx.Err()
+		}
+		if !unchanged() {
+			return current, errTuningChanged
+		}
+		candidate := withServiceProfile(original, service, profile)
+		attempts++
+		if err := env.Validate(ctx, candidate); err != nil {
+			rememberProfile(env.History, network, service, profile, serviceHealth{Failure: "invalid"}, time.Now())
 			continue
 		}
-		seen[profile] = true
-		cfg := original
-		cfg.Profiles = make(map[string]string)
-		for key, value := range original.Profiles {
-			cfg.Profiles[key] = value
+		if ctx.Err() != nil || !unchanged() {
+			return current, errTuningChanged
 		}
-		switch service {
-		case "youtube":
-			cfg.YoutubeProfile = profile
-		case "discord":
-			cfg.Profiles["discord"] = profile
-		default:
-			cfg.Profiles[service] = profile
+		changed = true
+		applyFailed = true
+		if err := env.Apply(candidate); err != nil {
+			return current, err
 		}
-		if profile != activeProfile {
-			if err := platformApplyConfig(cfg); err != nil {
-				continue
+		active = env.Load()
+		applyFailed = false
+		healthy := true
+		for round := 0; round < 2; round++ {
+			result := env.Probe(ctx, candidate, service)
+			rememberProfile(env.History, network, service, profile, result, time.Now())
+			if !result.Healthy {
+				healthy = false
+				break
 			}
-			activeProfile = profile
-			applied = true
-			time.Sleep(250 * time.Millisecond)
 		}
-		// A fresh transport is essential: an idle HTTPS connection established
-		// under the previous profile would bypass the new DPI strategy and make
-		// the comparison meaningless.
-		client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{
-			Proxy: nil, DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
-			TLSHandshakeTimeout: 2 * time.Second, DisableKeepAlives: true,
-		}, CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-			return http.ErrUseLastResponse
-		}}
-		urls := []string{"https://" + def.Domains[0] + "/"}
-		if service == "youtube" {
-			// A reachable homepage and thumbnail say nothing about playback.
-			// Require a response from a googlevideo host before accepting a
-			// YouTube profile. This is still a connectivity probe, not a promise
-			// that every regional video CDN will play.
-			urls = []string{youtubeMediaProbeURL, "https://www.youtube.com/generate_204"}
-		}
-		if service == "soundcloud" {
-			urls = []string{soundcloudMediaProbeURL, "https://soundcloud.com/"}
-		}
-		if service == "discord" {
-			urls = []string{"https://discord.com/api/v10/gateway", discordMediaProbeURL}
-		}
-		if service == "spotify" {
-			urls = []string{spotifyResolverProbeURL, "https://accounts.spotify.com/", spotifyMediaProbeURL}
-		}
-		score := 0
-		mediaReady := service != "youtube" && service != "soundcloud" && service != "spotify"
-		for _, url := range urls {
-			check := autoTuneProbe(client, url, service == "youtube" && youtubeWSEnabled(cfg))
-			if usableProbe(service, url, check) {
-				score++
-				if service == "youtube" && url == youtubeMediaProbeURL || service == "soundcloud" && url == soundcloudMediaProbeURL || service == "spotify" && url == spotifyMediaProbeURL {
-					mediaReady = true
+		if healthy {
+			for _, other := range guards {
+				if !env.Probe(ctx, candidate, other).Healthy {
+					healthy = false
+					rememberProfile(env.History, network, service, profile, serviceHealth{Failure: "regression"}, time.Now())
+					break
 				}
 			}
 		}
-		if !mediaReady {
-			continue
+		if ctx.Err() != nil {
+			return current, ctx.Err()
 		}
-		if (service == "youtube" || service == "soundcloud" || service == "spotify" || service == "discord") && score != len(urls) {
-			// A working CDN alone is not enough if the service's own site fails.
-			continue
+		if !unchanged() {
+			return current, errTuningChanged
 		}
-		if score > bestScore {
-			best, bestScore = profile, score
+		if healthy {
+			committed = true
+			return profile, nil
 		}
 	}
-	if bestScore <= 0 {
-		if applied {
-			if err := platformApplyConfig(original); err != nil {
-				return current, errors.New("не удалось проверить соединение и восстановить прежний профиль: " + err.Error())
-			}
-		}
-		return current, errors.New("не удалось проверить соединение; сохранён прежний профиль")
-	}
-	cfg := original
-	cfg.Profiles = make(map[string]string)
-	for key, value := range original.Profiles {
-		cfg.Profiles[key] = value
-	}
-	switch service {
-	case "youtube":
-		cfg.YoutubeProfile = best
-	case "discord":
-		cfg.Profiles["discord"] = best
+	return current, errors.New("улучшение не подтверждено; сохранён прежний профиль")
+}
+
+func failureExplanation(failure string) string {
+	switch failure {
+	case "dns":
+		return "DNS не разрешает имя; профиль обхода сохранён"
+	case "certificate":
+		return "ошибка сертификата TLS; профиль обхода сохранён"
+	case "tcp", "connect":
+		return "TCP-соединение недоступно; проверьте сеть или выберите WARP вручную"
+	case "http":
+		return "сервис вернул ограничение или ошибку HTTP; профиль обхода сохранён"
+	case "tls":
+		return "не удалось установить TLS-соединение"
 	default:
-		cfg.Profiles[service] = best
+		return "проверка не завершена; профиль обхода сохранён"
 	}
-	if best != activeProfile {
-		if err := platformApplyConfig(cfg); err != nil {
-			if restoreErr := platformApplyConfig(original); restoreErr != nil {
-				return "", errors.New("не удалось применить профиль и восстановить прежний: " + restoreErr.Error())
-			}
-			return "", err
-		}
-	}
-	return best, nil
 }
 
 func usableProbe(service, url string, check EndpointCheck) bool {
 	if !check.Reachable {
 		return false
 	}
+	if url == "https://www.youtube.com/generate_204" {
+		return check.HTTPCode == 204
+	}
 	if url == spotifyResolverProbeURL || url == "https://discord.com/api/v10/gateway" {
 		return check.HTTPCode == 200
 	}
 	if url == youtubeMediaProbeURL || url == youtubeWarpMediaProbeURL {
-		// The CDN root normally has no video token, so a 404 still proves
-		// TCP/TLS reached the edge. A 403 can be a network block page.
-		return check.HTTPCode >= 200 && check.HTTPCode < 400 || check.HTTPCode == 404
+		return check.HTTPCode >= 200 && check.HTTPCode < 300 || check.HTTPCode == 404
 	}
-	// Many service/CDN roots reject an unauthenticated probe with 4xx. The
-	// response still proves that TCP/TLS reached that host; it says nothing
-	// about login, playback, or regional availability.
-	return check.HTTPCode >= 200 && check.HTTPCode < 500
+	return check.HTTPCode >= 200 && check.HTTPCode < 300 || check.HTTPCode == 403 || check.HTTPCode == 404
 }
 
-// WS intentionally resets the first uncached Googlevideo connection to retry
-// with a known hostname at SYN time. A single probe would reject a usable WS
-// profile before that second handshake. Retry network failures once only.
 func autoTuneProbe(client *http.Client, address string, retryHandshake bool) EndpointCheck {
-	result := checkEndpoint(client, address)
-	if retryHandshake && !result.Reachable {
+	return autoTuneProbeContext(context.Background(), client, address, retryHandshake)
+}
+
+func autoTuneProbeContext(ctx context.Context, client *http.Client, address string, retryHandshake bool) EndpointCheck {
+	result := checkEndpointContext(ctx, client, address)
+	if retryHandshake && !result.Reachable && ctx.Err() == nil && (result.Failure == "tcp" || result.Failure == "tls" || result.Failure == "connect") {
 		client.CloseIdleConnections()
-		return checkEndpoint(client, address)
+		return checkEndpointContext(ctx, client, address)
 	}
 	return result
 }

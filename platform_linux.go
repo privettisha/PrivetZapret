@@ -394,8 +394,10 @@ func platformSetDNS(rawURL string, enabled bool) error {
 		query := []byte{0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0, 0, 1, 0, 1}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if _, err := proxy.secure(ctx, query); err != nil {
+		if answer, err := proxy.secure(ctx, query); err != nil {
 			return fmt.Errorf("DNS-сервер не ответил: %w", err)
+		} else if answer[3]&15 == 2 || answer[3]&15 == 5 {
+			return errors.New("DNS-сервер временно не может выполнить запрос; прежние настройки сохранены")
 		}
 	}
 	cfg.DNSEnabled = enabled
@@ -496,13 +498,8 @@ func runLinuxDaemon() error {
 	if err := writeSelectedHostlistsConfig(linuxInstallDir, cfg); err != nil {
 		return err
 	}
-	engine := "nfqws2"
-	args := append([]string{"--qnum=300"}, strategyArgsConfig(linuxInstallDir, cfg)...)
-	if useProvenEngine(cfg) {
-		engine = "nfqws"
-		args = append([]string{"--qnum=300"}, provenLinuxStrategyArgs(linuxInstallDir, cfg)...)
-	}
-	cmd := exec.Command(filepath.Join(linuxInstallDir, engine), args...)
+	launch := platformEngineLaunch(linuxInstallDir, cfg)
+	cmd := exec.Command(launch.Path, launch.Args...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Start(); err != nil {
 		return err
@@ -577,7 +574,7 @@ func runLinuxDaemon() error {
 		if err != nil {
 			return err
 		}
-		if err := proxy.listen(false); err != nil {
+		if err := proxy.listenAddresses([]string{"127.0.0.55:53"}); err != nil {
 			proxy.Close()
 			return err
 		}
@@ -695,3 +692,13 @@ func platformOpenBrowser(url string) {
 }
 
 func platformQuietCommand(cmd *exec.Cmd) {}
+
+func platformEngineLaunch(dataDir string, cfg Config) engineLaunch {
+	engine := "nfqws2"
+	args := append([]string{"--qnum=300"}, strategyArgsConfig(dataDir, cfg)...)
+	if useProvenEngine(cfg) {
+		engine = "nfqws"
+		args = append([]string{"--qnum=300"}, provenLinuxStrategyArgs(dataDir, cfg)...)
+	}
+	return engineLaunch{Path: filepath.Join(linuxInstallDir, engine), Args: args}
+}

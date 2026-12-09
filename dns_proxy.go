@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -35,7 +36,10 @@ func validateDoHURL(raw string) (string, error) {
 		return "", errors.New("локальный адрес не подходит для DoH")
 	}
 	if u.Port() != "" {
-		return "", errors.New("используйте DoH на стандартном HTTPS-порту 443")
+		port, err := strconv.Atoi(u.Port())
+		if err != nil || port < 1 || port > 65535 {
+			return "", errors.New("неверный порт DoH")
+		}
 	}
 	return u.String(), nil
 }
@@ -66,6 +70,10 @@ func validateDoTURL(raw string) (string, error) {
 }
 
 func validateDNSEndpoint(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if len(normalizeDomains([]string{raw})) == 1 {
+		raw = "tls://" + raw
+	}
 	if strings.HasPrefix(raw, "tls://") {
 		return validateDoTURL(raw)
 	}
@@ -87,6 +95,9 @@ type dnsProxy struct {
 	udp      []net.PacketConn
 	tcp      []net.Listener
 	slots    chan struct{}
+	dotIPs   []string
+	failover *dnsFailover
+	personal bool
 }
 
 func newDNSProxy(rawURL string, original []string) (*dnsProxy, error) {
@@ -97,7 +108,7 @@ func newDNSProxy(rawURL string, original []string) (*dnsProxy, error) {
 	servers := make([]string, 0, len(original))
 	for _, value := range original {
 		ip := net.ParseIP(value)
-		if ip != nil && !ip.IsLoopback() && !ip.IsUnspecified() && !ip.IsMulticast() {
+		if ip != nil && !ip.IsUnspecified() && !ip.IsMulticast() && ip.String() != "127.0.0.55" {
 			servers = append(servers, net.JoinHostPort(ip.String(), "53"))
 		}
 	}
@@ -110,6 +121,10 @@ func newDNSProxy(rawURL string, original []string) (*dnsProxy, error) {
 		proxy.dotHost, proxy.dotPort = u.Hostname(), u.Port()
 		if proxy.dotPort == "" {
 			proxy.dotPort = "853"
+		}
+		if personalDoTHost.MatchString(proxy.dotHost) {
+			proxy.personal = true
+			proxy.dotIPs = []string{"31.76.30.138", "31.76.244.138"}
 		}
 	}
 	transport := &http.Transport{
@@ -141,11 +156,19 @@ func newDNSProxy(rawURL string, original []string) (*dnsProxy, error) {
 			return nil, fmt.Errorf("не удалось соединиться с DoH-сервером %s", host)
 		},
 	}
-	proxy.client = &http.Client{Transport: transport, Timeout: 4 * time.Second}
+	proxy.client = &http.Client{Transport: transport, Timeout: 4 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if u, _ := url.Parse(endpoint); u != nil && approvedPersonalDoH(u) {
+		proxy.personal = true
+		proxy.failover = newDNSFailover(u)
+	}
 	return proxy, nil
 }
 
 func (p *dnsProxy) dot(ctx context.Context, query []byte) ([]byte, error) {
+	if len(p.dotIPs) > 0 {
+		return raceDNS(ctx, len(p.dotIPs), func(ctx context.Context, index int) ([]byte, error) { return p.dotAt(ctx, query, p.dotIPs[index]) })
+	}
 	var addresses []string
 	if net.ParseIP(p.dotHost) != nil {
 		addresses = []string{p.dotHost}
@@ -170,38 +193,51 @@ func (p *dnsProxy) dot(ctx context.Context, query []byte) ([]byte, error) {
 		return nil, errors.New("не удалось найти DoT-сервер")
 	}
 	for _, address := range addresses {
-		raw, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort(address, p.dotPort))
-		if err != nil {
-			continue
+		if answer, err := p.dotAt(ctx, query, address); err == nil {
+			return answer, nil
 		}
-		conn := tls.Client(raw, &tls.Config{ServerName: p.dotHost, MinVersion: tls.VersionTLS12})
-		deadline := time.Now().Add(4 * time.Second)
-		if contextDeadline, ok := ctx.Deadline(); ok && contextDeadline.Before(deadline) {
-			deadline = contextDeadline
-		}
-		_ = conn.SetDeadline(deadline)
-		if err = conn.HandshakeContext(ctx); err == nil {
-			var size [2]byte
-			binary.BigEndian.PutUint16(size[:], uint16(len(query)))
-			_, err = conn.Write(append(size[:], query...))
-			if err == nil {
-				_, err = io.ReadFull(conn, size[:])
-			}
-			if err == nil {
-				answer := make([]byte, int(binary.BigEndian.Uint16(size[:])))
-				_, err = io.ReadFull(conn, answer)
-				if err == nil && validDNSMessage(query, answer) {
-					_ = conn.Close()
-					return answer, nil
-				}
-			}
-		}
-		_ = conn.Close()
 	}
 	return nil, errors.New("DoT-сервер не ответил или сертификат не прошёл проверку")
 }
 
+func (p *dnsProxy) dotAt(ctx context.Context, query []byte, address string) ([]byte, error) {
+	raw, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort(address, p.dotPort))
+	if err != nil {
+		return nil, err
+	}
+	defer raw.Close()
+	conn := tls.Client(raw, &tls.Config{ServerName: p.dotHost, MinVersion: tls.VersionTLS12})
+	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
+	defer stop()
+	deadline := time.Now().Add(4 * time.Second)
+	if contextDeadline, ok := ctx.Deadline(); ok && contextDeadline.Before(deadline) {
+		deadline = contextDeadline
+	}
+	_ = conn.SetDeadline(deadline)
+	if err = conn.HandshakeContext(ctx); err == nil {
+		var size [2]byte
+		binary.BigEndian.PutUint16(size[:], uint16(len(query)))
+		_, err = conn.Write(append(size[:], query...))
+		if err == nil {
+			_, err = io.ReadFull(conn, size[:])
+		}
+		if err == nil {
+			answer := make([]byte, int(binary.BigEndian.Uint16(size[:])))
+			_, err = io.ReadFull(conn, answer)
+			if err == nil && validDNSMessage(query, answer) {
+				_ = conn.Close()
+				return answer, nil
+			}
+		}
+	}
+	_ = conn.Close()
+	return nil, errors.New("DoT-сервер не ответил или сертификат не прошёл проверку")
+}
+
 func (p *dnsProxy) secure(ctx context.Context, query []byte) ([]byte, error) {
+	if p.failover != nil {
+		return p.failover.query(ctx, p, query)
+	}
 	if p.dotHost != "" {
 		return p.dot(ctx, query)
 	}
@@ -209,18 +245,25 @@ func (p *dnsProxy) secure(ctx context.Context, query []byte) ([]byte, error) {
 }
 
 func (p *dnsProxy) doh(ctx context.Context, query []byte) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.url, bytes.NewReader(query))
+	return p.dohAt(ctx, query, p.client, p.url)
+}
+
+func (p *dnsProxy) dohAt(ctx context.Context, query []byte, client *http.Client, endpoint string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(query))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", dnsMessageType)
 	req.Header.Set("Accept", dnsMessageType)
-	response, err := p.client.Do(req)
+	response, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("не удалось соединиться с DoH-сервером")
 	}
 	defer response.Body.Close()
 	contentType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+		return nil, errDNSUnauthorized
+	}
 	if response.StatusCode != http.StatusOK || contentType != dnsMessageType {
 		return nil, fmt.Errorf("DoH ответил HTTP %d", response.StatusCode)
 	}
@@ -294,10 +337,21 @@ func (p *dnsProxy) resolve(query []byte) []byte {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	if p.personal && !protectedDNSQuery(query) {
+		defer cancel()
+		answer, _ := p.ordinary(ctx, query)
+		if answer == nil {
+			return dnsFailureReply(query)
+		}
+		return answer
+	}
 	answer, err := p.secure(ctx, query)
 	cancel()
 	if err == nil {
 		return answer
+	}
+	if p.personal {
+		return dnsFailureReply(query)
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
@@ -310,6 +364,10 @@ func (p *dnsProxy) listen(ipv6 bool) error {
 	if ipv6 {
 		addresses = append(addresses, "[::1]:53")
 	}
+	return p.listenAddresses(addresses)
+}
+
+func (p *dnsProxy) listenAddresses(addresses []string) error {
 	for _, address := range addresses {
 		udp, err := net.ListenPacket("udp", address)
 		if err != nil {
@@ -414,7 +472,14 @@ func (p *dnsProxy) Close() {
 	for _, listener := range p.tcp {
 		_ = listener.Close()
 	}
-	if transport, ok := p.client.Transport.(*http.Transport); ok {
-		transport.CloseIdleConnections()
+	if p.client != nil {
+		if transport, ok := p.client.Transport.(*http.Transport); ok {
+			transport.CloseIdleConnections()
+		}
+	}
+	if p.failover != nil {
+		for _, target := range p.failover.targets {
+			target.client.CloseIdleConnections()
+		}
 	}
 }

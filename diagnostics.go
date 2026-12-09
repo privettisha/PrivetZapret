@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"crypto/x509"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -12,6 +15,9 @@ type EndpointCheck struct {
 	Reachable bool   `json:"reachable"`
 	HTTPCode  int    `json:"http_code,omitempty"`
 	Error     string `json:"error,omitempty"`
+	Phase     string `json:"phase,omitempty"`
+	Failure   string `json:"failure,omitempty"`
+	LatencyMS int64  `json:"latency_ms,omitempty"`
 }
 
 // A direct Googlevideo CDN host catches TCP connection failures hidden by the
@@ -65,7 +71,18 @@ func connectivityCheck() map[string]EndpointCheck {
 }
 
 func checkEndpoint(client *http.Client, address string) EndpointCheck {
-	req, err := http.NewRequest(http.MethodGet, address, nil)
+	return checkEndpointContext(context.Background(), client, address)
+}
+
+func checkEndpointContext(ctx context.Context, client *http.Client, address string) EndpointCheck {
+	select {
+	case probeSlots <- struct{}{}:
+		defer func() { <-probeSlots }()
+	case <-ctx.Done():
+		return EndpointCheck{Failure: "canceled", Error: "Проверка отменена"}
+	}
+	started := time.Now()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return EndpointCheck{Error: "Некорректный адрес"}
 	}
@@ -73,23 +90,39 @@ func checkEndpoint(client *http.Client, address string) EndpointCheck {
 	// during TLS or while waiting for an HTTP response. Keep the report useful
 	// without exposing a user's address, DNS answer or request details.
 	var stage atomic.Value
-	stage.Store("соединение")
+	stage.Store("connect")
 	trace := &httptrace.ClientTrace{
-		DNSStart:          func(httptrace.DNSStartInfo) { stage.Store("DNS") },
-		ConnectStart:      func(_, _ string) { stage.Store("TCP") },
-		TLSHandshakeStart: func() { stage.Store("TLS") },
-		WroteRequest:      func(httptrace.WroteRequestInfo) { stage.Store("HTTP") },
+		DNSStart:          func(httptrace.DNSStartInfo) { stage.Store("dns") },
+		ConnectStart:      func(_, _ string) { stage.Store("tcp") },
+		TLSHandshakeStart: func() { stage.Store("tls") },
+		WroteRequest:      func(httptrace.WroteRequestInfo) { stage.Store("http") },
 	}
 	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 	req.Header.Set("User-Agent", "PrivetZapret/"+appVersion)
 	resp, err := client.Do(req)
 	if err != nil {
 		phase := stage.Load().(string)
-		if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-			return EndpointCheck{Error: phase + ": тайм-аут"}
+		label := map[string]string{"connect": "соединение", "dns": "DNS", "tcp": "TCP", "tls": "TLS", "http": "HTTP"}[phase]
+		failure, message := phase, label+": ошибка соединения"
+		var dnsErr *net.DNSError
+		var unknownCA x509.UnknownAuthorityError
+		var invalidCert x509.CertificateInvalidError
+		var hostname x509.HostnameError
+		switch {
+		case ctx.Err() != nil:
+			failure = "canceled"
+		case errors.As(err, &dnsErr):
+			phase, failure, message = "dns", "dns", "DNS: ошибка разрешения имени"
+		case errors.As(err, &unknownCA), errors.As(err, &invalidCert), errors.As(err, &hostname):
+			failure, message = "certificate", "TLS: ошибка сертификата"
+		default:
+			var netErr net.Error
+			if errors.As(err, &netErr) && netErr.Timeout() {
+				message = label + ": тайм-аут"
+			}
 		}
-		return EndpointCheck{Error: phase + ": ошибка соединения"}
+		return EndpointCheck{Error: message, Phase: phase, Failure: failure, LatencyMS: time.Since(started).Milliseconds()}
 	}
 	_ = resp.Body.Close()
-	return EndpointCheck{Reachable: true, HTTPCode: resp.StatusCode}
+	return EndpointCheck{Reachable: true, HTTPCode: resp.StatusCode, Phase: "http", LatencyMS: time.Since(started).Milliseconds()}
 }

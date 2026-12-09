@@ -28,6 +28,7 @@ type SystemReport struct {
 	Conflicts            []string                 `json:"conflicts"`
 	VPNInterfaces        []string                 `json:"vpn_interfaces"`
 	Endpoints            map[string]EndpointCheck `json:"endpoints"`
+	Adaptive             AdaptiveReport           `json:"adaptive"`
 }
 
 func systemDiagnostics() SystemReport {
@@ -42,6 +43,7 @@ func systemDiagnostics() SystemReport {
 		YouTubeWarpConnected: youtubeWarpConnected(),
 		DNSEnabled:           status.DNSEnabled, DNSActive: status.DNSActive,
 		Endpoints: connectivityCheck(),
+		Adaptive:  adaptiveSnapshot(),
 	}
 	if report.YouTubeWarpConnected {
 		report.Endpoints["video_server_via_warp"] = warpMediaProbe()

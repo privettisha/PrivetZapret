@@ -334,8 +334,10 @@ func platformSetDNS(rawURL string, enabled bool) error {
 		query := []byte{0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0, 0, 1, 0, 1}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if _, err := proxy.secure(ctx, query); err != nil {
+		if answer, err := proxy.secure(ctx, query); err != nil {
 			return fmt.Errorf("DNS-сервер не ответил: %w", err)
+		} else if answer[3]&15 == 2 || answer[3]&15 == 5 {
+			return errors.New("DNS-сервер временно не может выполнить запрос; прежние настройки сохранены")
 		}
 	}
 	cfg.DNSEnabled = enabled
@@ -572,31 +574,9 @@ func (z *zapretService) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 	if err := writeSelectedHostlistsConfig(engineDir, cfg); err != nil {
 		return false, 4
 	}
-	args := []string{
-		"--wf-tcp-out=443,2053,2083,2087,2096,8443",
-		"--wf-udp-out=443,19294-19344,50000-50100",
-		"--wf-raw-part=@" + filepath.Join(engineDir, "windivert_part.discord_media.txt"),
-		"--wf-raw-part=@" + filepath.Join(engineDir, "windivert_part.quic_initial_ietf.txt"),
-	}
-	if cfg.GameMode && hasGameService(cfg.Services) {
-		args[1] = "--wf-udp-out=443,19294-19344,50000-50100,3074,3478-3480,3659"
-	}
-	if cfg.AutoHostlist {
-		args = append(args, "--wf-raw-part=@"+filepath.Join(engineDir, "windivert_part.tls_reply_in.txt"))
-		args = append(args, "--wf-raw-part=@"+filepath.Join(engineDir, "windivert_part.quic_initial_in.txt"))
-	}
-	if youtubeWSEnabled(cfg) {
-		args = append(args, "--wf-tcp-empty=1", "--wf-raw-part=@"+filepath.Join(engineDir, "windivert_part.youtube_ws.txt"))
-	}
-	enginePath, engineWorkDir := filepath.Join(engineDir, "winws2.exe"), engineDir
-	if useProvenEngine(cfg) {
-		args = provenWindowsStrategyArgs(engineDir, cfg)
-		enginePath, engineWorkDir = filepath.Join(windowsClassicDir(), "winws.exe"), windowsClassicDir()
-	} else {
-		args = append(args, strategyArgsConfig(engineDir, cfg)...)
-	}
-	zapCmd := exec.Command(enginePath, args...)
-	zapCmd.Dir = engineWorkDir
+	launch := platformEngineLaunch(engineDir, cfg)
+	zapCmd := exec.Command(launch.Path, launch.Args...)
+	zapCmd.Dir = launch.Dir
 	zapCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	var tgCmd *exec.Cmd
 	var tgDone chan error
@@ -751,3 +731,30 @@ func platformOpenBrowser(url string) {
 }
 
 func platformQuietCommand(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true} }
+
+func platformEngineLaunch(engineDir string, cfg Config) engineLaunch {
+	args := []string{
+		"--wf-tcp-out=443,2053,2083,2087,2096,8443",
+		"--wf-udp-out=443,19294-19344,50000-50100",
+		"--wf-raw-part=@" + filepath.Join(engineDir, "windivert_part.discord_media.txt"),
+		"--wf-raw-part=@" + filepath.Join(engineDir, "windivert_part.quic_initial_ietf.txt"),
+	}
+	if cfg.GameMode && hasGameService(cfg.Services) {
+		args[1] = "--wf-udp-out=443,19294-19344,50000-50100,3074,3478-3480,3659"
+	}
+	if cfg.AutoHostlist {
+		args = append(args, "--wf-raw-part=@"+filepath.Join(engineDir, "windivert_part.tls_reply_in.txt"))
+		args = append(args, "--wf-raw-part=@"+filepath.Join(engineDir, "windivert_part.quic_initial_in.txt"))
+	}
+	if youtubeWSEnabled(cfg) {
+		args = append(args, "--wf-tcp-empty=1", "--wf-raw-part=@"+filepath.Join(engineDir, "windivert_part.youtube_ws.txt"))
+	}
+	enginePath, engineWorkDir := filepath.Join(windowsEngineDir(), "winws2.exe"), windowsEngineDir()
+	if useProvenEngine(cfg) {
+		args = provenWindowsStrategyArgs(engineDir, cfg)
+		enginePath, engineWorkDir = filepath.Join(windowsClassicDir(), "winws.exe"), windowsClassicDir()
+	} else {
+		args = append(args, strategyArgsConfig(engineDir, cfg)...)
+	}
+	return engineLaunch{Path: enginePath, Dir: engineWorkDir, Args: args}
+}

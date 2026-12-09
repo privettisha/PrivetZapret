@@ -14,24 +14,25 @@ import (
 const (
 	appName     = "PrivetZapret"
 	serviceName = "PrivetZapret"
-	appVersion  = "0.8.0"
+	appVersion  = "0.8.1"
 	tgProxyPort = 14430
 )
 
 type Config struct {
-	Mode           string            `json:"mode"`
-	YoutubeProfile string            `json:"youtube_profile"`
-	TelegramRoute  string            `json:"telegram_route,omitempty"`
-	TelegramSecret string            `json:"telegram_secret"`
-	Services       []string          `json:"services"`
-	CustomDomains  []string          `json:"custom_domains,omitempty"`
-	ExcludeDomains []string          `json:"exclude_domains,omitempty"`
-	AutoHostlist   bool              `json:"auto_hostlist"`
-	GameMode       bool              `json:"game_mode,omitempty"`
-	AutoUpdate     bool              `json:"auto_update,omitempty"`
-	Profiles       map[string]string `json:"profiles,omitempty"`
-	DNSURL         string            `json:"dns_url,omitempty"`
-	DNSEnabled     bool              `json:"dns_enabled,omitempty"`
+	Mode            string            `json:"mode"`
+	YoutubeProfile  string            `json:"youtube_profile"`
+	TelegramRoute   string            `json:"telegram_route,omitempty"`
+	TelegramSecret  string            `json:"telegram_secret"`
+	Services        []string          `json:"services"`
+	CustomDomains   []string          `json:"custom_domains,omitempty"`
+	ExcludeDomains  []string          `json:"exclude_domains,omitempty"`
+	AutoHostlist    bool              `json:"auto_hostlist"`
+	GameMode        bool              `json:"game_mode,omitempty"`
+	AutoUpdate      bool              `json:"auto_update,omitempty"`
+	AdaptiveEnabled bool              `json:"adaptive_enabled"`
+	Profiles        map[string]string `json:"profiles,omitempty"`
+	DNSURL          string            `json:"dns_url,omitempty"`
+	DNSEnabled      bool              `json:"dns_enabled,omitempty"`
 }
 
 type Status struct {
@@ -54,6 +55,7 @@ type Status struct {
 	AutoHostlist      bool                `json:"auto_hostlist"`
 	GameMode          bool                `json:"game_mode"`
 	AutoUpdate        bool                `json:"auto_update"`
+	AdaptiveEnabled   bool                `json:"adaptive_enabled"`
 	Profiles          map[string]string   `json:"profiles"`
 	RollbackAvailable bool                `json:"rollback_available"`
 	DNSURL            string              `json:"dns_url"`
@@ -233,6 +235,7 @@ func statusSettings(status Status, cfg Config) Status {
 	status.AutoHostlist = cfg.AutoHostlist
 	status.GameMode = cfg.GameMode
 	status.AutoUpdate = cfg.AutoUpdate
+	status.AdaptiveEnabled = cfg.AdaptiveEnabled
 	status.Profiles = cfg.Profiles
 	status.DNSURL = cfg.DNSURL
 	status.DNSEnabled = cfg.DNSEnabled

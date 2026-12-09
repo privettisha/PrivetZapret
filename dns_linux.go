@@ -15,15 +15,17 @@ import (
 )
 
 const linuxResolvPath = "/etc/resolv.conf"
-const linuxDNSMarker = "# Managed by PrivetZapret; restored when stopped\nnameserver 127.0.0.1\n"
+const linuxDNSMarker = "# Managed by PrivetZapret; restored when stopped\nnameserver 127.0.0.55\n"
+const legacyLinuxDNSMarker = "# Managed by PrivetZapret; restored when stopped\nnameserver 127.0.0.1\n"
 
 type linuxDNSState struct {
-	Link     string   `json:"link,omitempty"`
-	Contents []byte   `json:"contents"`
-	Mode     uint32   `json:"mode"`
-	UID      int      `json:"uid"`
-	GID      int      `json:"gid"`
-	Original []string `json:"original"`
+	Link     string              `json:"link,omitempty"`
+	Contents []byte              `json:"contents"`
+	Mode     uint32              `json:"mode"`
+	UID      int                 `json:"uid"`
+	GID      int                 `json:"gid"`
+	Original []string            `json:"original"`
+	Resolved *linuxResolvedState `json:"resolved,omitempty"`
 }
 
 func linuxDNSStatePath() string { return filepath.Join(linuxInstallDir, "dns-state.json") }
@@ -37,7 +39,7 @@ func dnsNameservers(contents []byte) []string {
 			continue
 		}
 		ip := net.ParseIP(fields[1])
-		if ip == nil || ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() || seen[ip.String()] {
+		if ip == nil || ip.String() == "127.0.0.55" || ip.String() == "127.0.0.53" || ip.String() == "127.0.0.54" || ip.IsUnspecified() || ip.IsMulticast() || seen[ip.String()] {
 			continue
 		}
 		seen[ip.String()] = true
@@ -69,6 +71,12 @@ func snapshotLinuxDNS(path string) (linuxDNSState, error) {
 		}
 	}
 	state.Original = dnsNameservers(contents)
+	if path == linuxResolvPath {
+		state.Resolved, err = snapshotResolvedDNS()
+		if err != nil {
+			return state, fmt.Errorf("не удалось сохранить системный DNS: %w", err)
+		}
+	}
 	if len(state.Original) == 0 {
 		// systemd-resolved commonly uses 127.0.0.53 in resolv.conf.
 		// Ask it for the real per-link servers before changing the file.
@@ -92,17 +100,41 @@ func snapshotLinuxDNS(path string) (linuxDNSState, error) {
 }
 
 func writeLinuxDNSState(state linuxDNSState) error {
+	path := linuxDNSStatePath()
+	if _, err := os.Stat(path); err == nil {
+		previous, err := readLinuxDNSState()
+		if err != nil {
+			return err
+		}
+		if previous.Resolved != nil || state.Resolved == nil {
+			return nil
+		}
+		previous.Resolved = state.Resolved
+		state = previous
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	data, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
-	path := linuxDNSStatePath()
-	if _, err := os.Stat(path); err == nil {
-		return nil
-	} else if !errors.Is(err, os.ErrNotExist) {
+	f, err := os.CreateTemp(filepath.Dir(path), ".dns-state-*")
+	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0600)
+	defer os.Remove(f.Name())
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }
 
 func readLinuxDNSState() (linuxDNSState, error) {
@@ -157,10 +189,17 @@ func replaceLinuxResolv(path string, contents []byte, link string, mode os.FileM
 
 func linuxDNSApplied() bool {
 	data, err := os.ReadFile(linuxResolvPath)
-	return err == nil && string(data) == linuxDNSMarker
+	return err == nil && (string(data) == linuxDNSMarker || string(data) == legacyLinuxDNSMarker)
 }
 
 func applyLinuxDNS(state linuxDNSState) error {
+	if state.Resolved == nil {
+		var err error
+		state.Resolved, err = snapshotResolvedDNS()
+		if err != nil {
+			return err
+		}
+	}
 	if _, err := os.Stat(linuxDNSStatePath()); err == nil && !linuxDNSApplied() {
 		return errors.New("DNS изменён после сохранения резервной копии; /etc/resolv.conf не перезаписан")
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -170,7 +209,7 @@ func applyLinuxDNS(state linuxDNSState) error {
 		return err
 	}
 	if linuxDNSApplied() {
-		return nil
+		return applyResolvedDNS(state.Resolved)
 	}
 	if err := replaceLinuxResolv(linuxResolvPath, []byte(linuxDNSMarker), "", 0644, 0, 0); err != nil {
 		_ = os.Remove(linuxDNSStatePath())
@@ -178,6 +217,12 @@ func applyLinuxDNS(state linuxDNSState) error {
 	}
 	if !linuxDNSApplied() {
 		return errors.New("системный DNS не применился")
+	}
+	if err := applyResolvedDNS(state.Resolved); err != nil {
+		if restoreErr := replaceLinuxResolv(linuxResolvPath, state.Contents, state.Link, os.FileMode(state.Mode), state.UID, state.GID); restoreErr == nil {
+			_ = os.Remove(linuxDNSStatePath())
+		}
+		return err
 	}
 	return nil
 }
@@ -190,8 +235,14 @@ func restoreLinuxDNS() error {
 	if err != nil {
 		return err
 	}
+	if err := restoreResolvedDNS(state.Resolved); err != nil {
+		return err
+	}
 	if !linuxDNSApplied() {
-		return errors.New("/etc/resolv.conf изменён другой программой; резервная копия сохранена")
+		// NetworkManager/VPN owns the new file. Do not overwrite it or keep
+		// forcing the user through failed shutdown dialogs. Retain the old
+		// snapshot separately so the next start can capture the current DNS.
+		return os.Rename(linuxDNSStatePath(), linuxDNSStatePath()+".saved")
 	}
 	if err := replaceLinuxResolv(linuxResolvPath, state.Contents, state.Link, os.FileMode(state.Mode), state.UID, state.GID); err != nil {
 		return fmt.Errorf("восстановление DNS: %w", err)
