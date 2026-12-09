@@ -3,9 +3,26 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestRuntimeUpdatePreservesManualProfilesDNSAndOptOut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	cfg := Config{Mode: "strong", YoutubeProfile: "ws-split", TelegramRoute: "direct", TelegramSecret: strings.Repeat("a", 32), Services: []string{"youtube", "discord"}, Profiles: map[string]string{"discord": "alternative"}, DNSURL: "tls://dns.example.com", DNSEnabled: true, AdaptiveEnabled: false, AutoHostlist: true}
+	if err := saveConfigValue(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	before := loadConfig(path)
+	// This is also the config-saving path used by both native installers.
+	if err := saveConfig(path, before.Mode); err != nil {
+		t.Fatal(err)
+	}
+	if after := loadConfig(path); !reflect.DeepEqual(before, after) {
+		t.Fatalf("update reset the user's config: before=%+v after=%+v", before, after)
+	}
+}
 
 func TestConfigKeepsTelegramSecretAcrossModeChanges(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")

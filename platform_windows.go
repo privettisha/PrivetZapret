@@ -114,7 +114,6 @@ func platformStatus() Status {
 
 func platformInstall(mode string) error {
 	status := platformStatus()
-	previousVersion := status.InstalledVersion
 	if status.Installed || status.Active {
 		if err := platformStop(); err != nil {
 			return fmt.Errorf("не удалось остановить предыдущую версию: %w", err)
@@ -170,15 +169,12 @@ func platformInstall(mode string) error {
 			return err
 		}
 	}
-	if previousVersion != "" && previousVersion != appVersion {
-		cfg := loadConfig(windowsConfigPath())
-		cfg.Mode, cfg.YoutubeProfile = "balanced", "standard"
-		if err := saveConfigValue(windowsConfigPath(), cfg); err != nil {
-			return err
-		}
-	} else if err := saveConfig(windowsConfigPath(), mode); err != nil {
+	// Updating the runtime must preserve the user's selected profiles, DNS,
+	// service list and opt-in choice. Only an explicitly selected mode changes.
+	if err := saveConfig(windowsConfigPath(), mode); err != nil {
 		return err
 	}
+
 	if err := writeFileIfChanged(windowsVersionPath(), []byte(appVersion+"\n"), 0644); err != nil {
 		return err
 	}

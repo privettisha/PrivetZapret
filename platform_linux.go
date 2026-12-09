@@ -96,7 +96,6 @@ func platformStatus() Status {
 }
 
 func platformInstall(mode string) error {
-	previousVersion := installedVersion(linuxVersionPath())
 	if platformStatus().Installed {
 		if err := platformStop(); err != nil {
 			return err
@@ -149,18 +148,12 @@ func platformInstall(mode string) error {
 			return err
 		}
 	}
-	if previousVersion != "" && previousVersion != appVersion {
-		// An upgrade must actually select the profile that is known to work on
-		// this Linux machine, even if an earlier experiment left a different
-		// profile in the saved configuration.
-		cfg := loadConfig(linuxConfigPath())
-		cfg.Mode, cfg.YoutubeProfile = "balanced", "standard"
-		if err := saveConfigValue(linuxConfigPath(), cfg); err != nil {
-			return err
-		}
-	} else if err := saveConfig(linuxConfigPath(), mode); err != nil {
+	// Updating the runtime must preserve the user's selected profiles, DNS,
+	// service list and opt-in choice. Only an explicitly selected mode changes.
+	if err := saveConfig(linuxConfigPath(), mode); err != nil {
 		return err
 	}
+
 	if err := writeFileIfChanged(linuxVersionPath(), []byte(appVersion+"\n"), 0644); err != nil {
 		return err
 	}
