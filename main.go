@@ -98,6 +98,12 @@ func desktopWindow(a fyne.App, status Status, live bool) fyne.Window {
 	videoWarp := widget.NewButton("Открыть YouTube через WARP", nil)
 	videoWarp.Importance = widget.HighImportance
 	stopVideoWarp := widget.NewButton("Отключить видеомаршрут WARP", nil)
+	videoShortcut := widget.NewButton("Открыть YouTube через WARP", nil)
+	videoShortcut.Importance = widget.HighImportance
+	videoStop := widget.NewButton("Отключить", nil)
+	videoHint := caption("Если страница открывается, а ролик не загружается, проверьте видеосервер.")
+	videoHint.Wrapping = fyne.TextWrapWord
+	videoBar := surface(container.NewBorder(nil, nil, nil, container.NewHBox(videoShortcut, videoStop), videoHint))
 	videoWarpState := widget.NewLabel("")
 	videoWarpState.Wrapping = fyne.TextWrapWord
 	serviceChecks := make(map[string]*widget.Check)
@@ -502,6 +508,22 @@ func desktopWindow(a fyne.App, status Status, live bool) fyne.Window {
 			stopVideoWarp.Disable()
 			stopVideoWarp.Hide()
 		}
+		if runtime.GOOS == "linux" && youtubeWarpSupported() && hasService(s.Services, "youtube") {
+			videoBar.Show()
+			setEnabled(videoShortcut, !videoWarp.Disabled() && !reopen)
+			if youtubeWarpOwned() {
+				videoShortcut.SetText("Открыть окно YouTube")
+				videoHint.SetText("Выборочный режим YouTube. Остальные сайты открываются напрямую.")
+				videoStop.Show()
+				setEnabled(videoStop, !busy)
+			} else {
+				videoShortcut.SetText("Открыть YouTube через WARP")
+				videoHint.SetText("Если видео зависает, откройте отдельное окно. Через WARP пойдёт только YouTube.")
+				videoStop.Hide()
+			}
+		} else {
+			videoBar.Hide()
+		}
 		if s.Active && !busy && hasService(s.Services, "discord") {
 			autoDiscord.Enable()
 		} else {
@@ -568,7 +590,18 @@ func desktopWindow(a fyne.App, status Status, live bool) fyne.Window {
 				}
 				updateView(latest, err == nil)
 				if err != nil {
-					dialog.ShowError(err, w)
+					if (err == errVideoRoute || err == errVideoTLS) && youtubeWarpSupported() && !videoWarp.Disabled() && !fullWarp.owned() {
+						prompt := dialog.NewConfirm("Видеосервер YouTube недоступен", err.Error()+"\n\nОткрыть YouTube через WARP в отдельном окне?", func(ok bool) {
+							if ok {
+								videoWarp.OnTapped()
+							}
+						}, w)
+						prompt.SetConfirmText("Открыть через WARP")
+						prompt.SetDismissText("Отмена")
+						prompt.Show()
+					} else {
+						dialog.ShowError(err, w)
+					}
 				}
 			})
 		}()
@@ -705,6 +738,13 @@ func desktopWindow(a fyne.App, status Status, live bool) fyne.Window {
 					if err == nil {
 						siteLabels[id].Importance = widget.SuccessImportance
 						siteLabels[id].SetText("Профиль · " + profileNames[chosen])
+						if id == "youtube" {
+							msg := "Сайт и видеосервер ответили. Профиль «" + profileNames[chosen] + "»."
+							if youtubeWarpSupported() {
+								msg += "\nЕсли ролик зависает, откройте YouTube через WARP."
+							}
+							dialog.ShowInformation("Проверка YouTube", msg, w)
+						}
 					}
 				})
 				return err
@@ -735,11 +775,11 @@ func desktopWindow(a fyne.App, status Status, live bool) fyne.Window {
 		selected := profileIDs[profile.Selected]
 		act(func() error { return platformSetYoutubeProfile(selected) })
 	}
-	autoYouTube.OnTapped = func() {
-		act(func() error { _, err := tuneService(monitorCtx, "youtube", desktopTuneEnvironment(), 0); return err })
-	}
+	autoYouTube.OnTapped = serviceTune["youtube"].OnTapped
 	videoWarp.OnTapped = func() { act(startYouTubeWarp) }
+	videoShortcut.OnTapped = videoWarp.OnTapped
 	stopVideoWarp.OnTapped = func() { act(stopYouTubeWarp) }
+	videoStop.OnTapped = stopVideoWarp.OnTapped
 	applyServices.OnTapped = func() {
 		var selected []string
 		for _, service := range serviceCatalog {
@@ -851,7 +891,7 @@ func desktopWindow(a fyne.App, status Status, live bool) fyne.Window {
 				endpoint := func(name string) string {
 					check := result.Endpoints[name]
 					if !check.Reachable {
-						return "нет соединения (" + check.Error + ")"
+						return check.Error
 					}
 					return fmt.Sprintf("отвечает, HTTP %d", check.HTTPCode)
 				}
@@ -863,7 +903,7 @@ func desktopWindow(a fyne.App, status Status, live bool) fyne.Window {
 					human += "\nВидеосервер через WARP: " + endpoint("video_server_via_warp")
 				}
 				if result.Endpoints["youtube"].Reachable && !result.Endpoints["video_server"].Reachable {
-					human += "\n\nСайт YouTube отвечает, но пример видеосервера недоступен. Если соединение блокируется до TLS, переключение режима может не помочь."
+					human += "\n\nСайт YouTube отвечает. Проверка видеосервера для этой сети не прошла."
 				}
 				fyne.Do(func() {
 					report.SetText(human)
@@ -939,6 +979,7 @@ func desktopWindow(a fyne.App, status Status, live bool) fyne.Window {
 		container.NewGridWithColumns(2,
 			desktopSection("YouTube", profile, container.NewGridWithColumns(2, applyProfile, autoYouTube)),
 			desktopSection("Discord", discordProfile, container.NewGridWithColumns(2, applyDiscord, autoDiscord))),
+		videoBar,
 		desktopSection("Telegram", telegramState, container.NewGridWithColumns(2, telegramOpen, telegramCopy),
 			widget.NewAccordion(widget.NewAccordionItem("Маршрут Telegram", container.NewVBox(telegramRoute, applyTelegramRoute)))),
 		desktopSection("Автоподбор профилей", adaptiveState),

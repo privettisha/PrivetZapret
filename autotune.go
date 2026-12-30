@@ -19,7 +19,7 @@ type serviceHealth struct {
 func serviceProbeURLs(service string) []string {
 	switch service {
 	case "youtube":
-		return []string{youtubeMediaProbeURL, "https://www.youtube.com/generate_204"}
+		return []string{youtubeSamplePage}
 	case "discord":
 		return []string{"https://discord.com/api/v10/gateway", discordMediaProbeURL}
 	case "spotify":
@@ -51,10 +51,13 @@ func probeService(ctx context.Context, cfg Config, service string) serviceHealth
 	}
 	client := newProbeClient()
 	defer client.CloseIdleConnections()
+	if service == "youtube" {
+		return youtubeHealth(ctx, client, youtubeWSEnabled(cfg))
+	}
 	results := make(chan EndpointCheck, len(urls))
 	for _, address := range urls {
 		go func(address string) {
-			check := autoTuneProbeContext(ctx, client, address, service == "youtube" && youtubeWSEnabled(cfg))
+			check := autoTuneProbeContext(ctx, client, address, false)
 			if usableProbe(service, address, check) {
 				check.Failure = ""
 			} else if check.Reachable {
@@ -163,7 +166,10 @@ func tuneService(ctx context.Context, service string, env tuneEnvironment, budge
 	if baseline.Healthy {
 		return current, nil
 	}
-	if baseline.Failure != "tls" && baseline.Failure != "tcp" && baseline.Failure != "connect" {
+	if baseline.Failure == "video-tcp" {
+		return current, errVideoRoute
+	}
+	if baseline.Failure != "tls" && baseline.Failure != "video-tls" && baseline.Failure != "tcp" && baseline.Failure != "connect" {
 		return current, errors.New(failureExplanation(baseline.Failure))
 	}
 	var guards []string
@@ -175,6 +181,8 @@ func tuneService(ctx context.Context, service string, env tuneEnvironment, budge
 		}
 	}
 	attempts := 0
+	validated := 0
+	lastFailure := baseline.Failure
 	for _, profile := range rankedProfiles(env.History, network, service, current, time.Now()) {
 		if budget > 0 && attempts >= budget {
 			break
@@ -194,6 +202,7 @@ func tuneService(ctx context.Context, service string, env tuneEnvironment, budge
 		if ctx.Err() != nil || !unchanged() {
 			return current, errTuningChanged
 		}
+		validated++
 		changed = true
 		applyFailed = true
 		if err := env.Apply(candidate); err != nil {
@@ -206,6 +215,7 @@ func tuneService(ctx context.Context, service string, env tuneEnvironment, budge
 			result := env.Probe(ctx, candidate, service)
 			rememberProfile(env.History, network, service, profile, result, time.Now())
 			if !result.Healthy {
+				lastFailure = result.Failure
 				healthy = false
 				break
 			}
@@ -213,6 +223,7 @@ func tuneService(ctx context.Context, service string, env tuneEnvironment, budge
 		if healthy {
 			for _, other := range guards {
 				if !env.Probe(ctx, candidate, other).Healthy {
+					lastFailure = "regression"
 					healthy = false
 					rememberProfile(env.History, network, service, profile, serviceHealth{Failure: "regression"}, time.Now())
 					break
@@ -230,11 +241,30 @@ func tuneService(ctx context.Context, service string, env tuneEnvironment, budge
 			return profile, nil
 		}
 	}
-	return current, errors.New("улучшение не подтверждено; сохранён прежний профиль")
+	if validated == 0 {
+		return current, errors.New("движок не принял ни один из проверенных профилей. Настройки сохранены.")
+	}
+	if lastFailure == "video-tls" {
+		return current, errVideoTLS
+	}
+	if lastFailure == "video-tcp" {
+		return current, errVideoRoute
+	}
+	return current, errors.New(failureExplanation(lastFailure))
 }
 
 func failureExplanation(failure string) string {
 	switch failure {
+	case "video-tls":
+		return "Видеосервер YouTube не завершил TLS-соединение."
+	case "video-tcp":
+		return errVideoRoute.Error()
+	case "video-discovery":
+		return "YouTube не указал видеосервер для тестового ролика. Профиль сохранён."
+	case "video-http":
+		return "Видеосервер ответил с ошибкой. Профиль сохранён."
+	case "regression":
+		return "С другим профилем перестаёт отвечать один из выбранных сервисов. Возвращён прежний профиль."
 	case "dns":
 		return "DNS не разрешает имя; профиль обхода сохранён"
 	case "certificate":
@@ -259,9 +289,6 @@ func usableProbe(service, url string, check EndpointCheck) bool {
 	}
 	if url == spotifyResolverProbeURL || url == "https://discord.com/api/v10/gateway" {
 		return check.HTTPCode == 200
-	}
-	if url == youtubeMediaProbeURL || url == youtubeWarpMediaProbeURL {
-		return check.HTTPCode >= 200 && check.HTTPCode < 300 || check.HTTPCode == 404
 	}
 	if service != "spotify" && service != "soundcloud" && service != "discord" && service != "youtube" {
 		return check.HTTPCode >= 200 && check.HTTPCode < 400

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -20,14 +21,6 @@ type EndpointCheck struct {
 	LatencyMS int64  `json:"latency_ms,omitempty"`
 }
 
-// A direct Googlevideo CDN host catches TCP connection failures hidden by the
-// always-reachable redirector/report_mapping endpoint. It is a sample host,
-// not a test of the exact CDN assigned to every video/account.
-const youtubeMediaProbeURL = "https://rr2---sn-ug5onuxaxjvh-v8cz.googlevideo.com/"
-
-// This sample is selected when YouTube itself is routed through WARP. The
-// service can assign a different CDN to every network and video.
-const youtubeWarpMediaProbeURL = "https://rr3---sn-ojnpo5-ci.googlevideo.com/"
 const youtubeMappingProbeURL = "https://redirector.googlevideo.com/report_mapping"
 const spotifyMediaProbeURL = "https://audio-ak-spotify-com.akamaized.net/"
 const spotifyResolverProbeURL = "https://apresolve.spotify.com/?type=accesspoint&type=dealer&type=spclient"
@@ -42,7 +35,7 @@ func connectivityCheck() map[string]EndpointCheck {
 	targets := map[string]string{
 		"youtube":                 "https://www.youtube.com/generate_204",
 		"preview":                 "https://i.ytimg.com/vi/jfKfPfyJRdk/default.jpg",
-		"video_server":            youtubeMediaProbeURL,
+		"video_server":            youtubeSamplePage,
 		"video_mapping":           youtubeMappingProbeURL,
 		"soundcloud_media_server": soundcloudMediaProbeURL,
 		"spotify_resolver":        spotifyResolverProbeURL,
@@ -57,10 +50,16 @@ func connectivityCheck() map[string]EndpointCheck {
 	}, len(targets))
 	for name, address := range targets {
 		go func(name, address string) {
+			var result EndpointCheck
+			if name == "video_server" {
+				result = videoRouteTest(client)
+			} else {
+				result = checkEndpoint(client, address)
+			}
 			results <- struct {
 				name  string
 				check EndpointCheck
-			}{name, checkEndpoint(client, address)}
+			}{name, result}
 		}(name, address)
 	}
 	for range targets {
@@ -75,6 +74,10 @@ func checkEndpoint(client *http.Client, address string) EndpointCheck {
 }
 
 func checkEndpointContext(ctx context.Context, client *http.Client, address string) EndpointCheck {
+	return checkEndpointBody(ctx, client, address, nil)
+}
+
+func checkEndpointBody(ctx context.Context, client *http.Client, address string, inspect func(io.Reader)) EndpointCheck {
 	select {
 	case probeSlots <- struct{}{}:
 		defer func() { <-probeSlots }()
@@ -122,6 +125,9 @@ func checkEndpointContext(ctx context.Context, client *http.Client, address stri
 			}
 		}
 		return EndpointCheck{Error: message, Phase: phase, Failure: failure, LatencyMS: time.Since(started).Milliseconds()}
+	}
+	if inspect != nil && resp.StatusCode == http.StatusOK {
+		inspect(resp.Body)
 	}
 	_ = resp.Body.Close()
 	return EndpointCheck{Reachable: true, HTTPCode: resp.StatusCode, Phase: "http", LatencyMS: time.Since(started).Milliseconds()}

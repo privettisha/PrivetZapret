@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,7 +39,12 @@ type youtubeWarpState struct {
 }
 
 func youtubeWarpStatePath() string { return filepath.Join(linuxInstallDir, "youtube-warp-state.json") }
-func youtubeWarpPACPath() string   { return filepath.Join(linuxInstallDir, "youtube-warp.pac") }
+
+// Chromium ignores local file:// PAC scripts. Use a self-contained PAC in
+// this dedicated browser process and avoid changing the desktop's proxy.
+func youtubePACURL() string {
+	return "data:application/x-ns-proxy-autoconfig;base64," + base64.StdEncoding.EncodeToString([]byte(youtubeWarpPAC))
+}
 
 func youtubeWarpSupported() bool {
 	_, err := exec.LookPath("warp-cli")
@@ -63,6 +69,9 @@ func startYouTubeWarp() error {
 		return errors.New("установите Cloudflare WARP для выборочного видеомаршрута")
 	}
 	if youtubeWarpOwned() {
+		if youtubeWarpConnected() {
+			return launchYouTubeWarpBrowser()
+		}
 		if err := stopYouTubeWarp(); err != nil {
 			return err
 		}
@@ -114,12 +123,6 @@ func startYouTubeWarp() error {
 		}
 		return err
 	}
-	if err := os.WriteFile(youtubeWarpPACPath(), []byte(youtubeWarpPAC), 0644); err != nil {
-		if youtubeWarpOwned() {
-			_ = stopYouTubeWarp()
-		}
-		return err
-	}
 	if err := launchYouTubeWarpBrowser(); err != nil {
 		if youtubeWarpOwned() {
 			_ = stopYouTubeWarp()
@@ -131,8 +134,14 @@ func startYouTubeWarp() error {
 
 func checkYouTubeWarp() error {
 	check := warpMediaProbe()
-	if !usableProbe("youtube", youtubeWarpMediaProbeURL, check) {
-		return fmt.Errorf("через WARP видеосервер недоступен: %s (HTTP %d)", check.Error, check.HTTPCode)
+	if check.Failure == "video-discovery" {
+		return nil
+	} // Consent screens require the browser.
+	if !check.Reachable {
+		return fmt.Errorf("маршрут WARP: %s", check.Error)
+	}
+	if check.HTTPCode != http.StatusNoContent {
+		return fmt.Errorf("видеосервер через WARP ответил HTTP %d", check.HTTPCode)
 	}
 	return nil
 }
@@ -151,7 +160,7 @@ func warpMediaProbe() EndpointCheck {
 		}
 	}
 	defer transport.CloseIdleConnections()
-	return checkEndpoint(&http.Client{Timeout: 7 * time.Second, Transport: transport}, youtubeWarpMediaProbeURL)
+	return videoRouteTest(&http.Client{Timeout: 8 * time.Second, Transport: transport})
 }
 
 func stopYouTubeWarp() error {
@@ -215,7 +224,7 @@ func launchYouTubeWarpBrowser() error {
 	}
 	args = append(args, browser,
 		"--user-data-dir="+profileDir,
-		"--proxy-pac-url=file://"+youtubeWarpPACPath(),
+		"--proxy-pac-url="+youtubePACURL(), "--disable-background-mode",
 		"--disable-quic", "--no-first-run", "--new-window", "https://www.youtube.com/")
 	cmd := exec.Command("sudo", args...)
 	if err := cmd.Start(); err != nil {

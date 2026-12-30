@@ -68,7 +68,7 @@ func (m *adaptiveMonitor) check(ctx context.Context) {
 		setAdaptiveReport(report)
 		return
 	}
-	if m.blocked != nil && m.blocked() {
+	if youtubeWarpOwned() || m.blocked != nil && m.blocked() {
 		m.failures = make(map[string]int)
 		report.Message = "Активен туннель; выбранные профили сохранены"
 		setAdaptiveReport(report)
@@ -114,7 +114,7 @@ func (m *adaptiveMonitor) check(ctx context.Context) {
 		setAdaptiveReport(report)
 		return
 	}
-	if result.Failure != "tls" {
+	if result.Failure != "tls" && result.Failure != "video-tls" {
 		m.failures[service] = 0
 		report.Message = failureExplanation(result.Failure)
 		setAdaptiveReport(report)

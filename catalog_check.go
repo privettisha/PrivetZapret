@@ -44,6 +44,9 @@ func (r siteResult) summary() string {
 		}
 		return r.Check.Error
 	}
+	if r.Service.ID == "youtube" && r.Check.HTTPCode == 204 {
+		return fmt.Sprintf("Видеосервер отвечает  ·  %d мс", r.Check.LatencyMS)
+	}
 	return fmt.Sprintf("HTTP %d  ·  %d мс", r.Check.HTTPCode, r.Check.LatencyMS)
 }
 func (r siteResult) available() bool {
@@ -61,7 +64,13 @@ func checkCatalogue(ctx context.Context, services []ServiceDefinition, progress 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			r := siteResult{s, checkEndpointContext(ctx, client, catalogueURL(s))}
+			var check EndpointCheck
+			if s.ID == "youtube" {
+				check = youtubeMediaCheck(ctx, client, false)
+			} else {
+				check = checkEndpointContext(ctx, client, catalogueURL(s))
+			}
+			r := siteResult{s, check}
 			results[i] = r
 			if progress != nil {
 				progress(r)
