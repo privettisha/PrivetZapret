@@ -56,7 +56,7 @@ func (r siteResult) available() bool {
 	return r.Check.Reachable && r.Check.HTTPCode >= 200 && r.Check.HTTPCode < 400 && usableProbe(r.Service.ID, catalogueURL(r.Service), r.Check)
 }
 
-func checkCatalogue(ctx context.Context, services []ServiceDefinition, progress func(siteResult)) []siteResult {
+func checkCatalogue(ctx context.Context, services []ServiceDefinition, youtubeProfile string, progress func(siteResult)) []siteResult {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	client := newProbeClient()
@@ -69,7 +69,7 @@ func checkCatalogue(ctx context.Context, services []ServiceDefinition, progress 
 			defer wg.Done()
 			var check EndpointCheck
 			if s.ID == "youtube" {
-				check = youtubeMediaCheck(ctx, client, false, youtubeHTTP3)
+				check = checkYouTubeProfile(ctx, client, youtubeProfile)
 			} else {
 				check = checkEndpointContext(ctx, client, catalogueURL(s))
 			}

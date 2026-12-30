@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"reflect"
 )
 
 // Both OS services use the same transaction. An unsuccessful restart must
@@ -15,6 +16,10 @@ func changeConfig(path string, cfg Config, active bool, stop, start func() error
 		return err
 	}
 	previous := loadConfig(path)
+	// Reapplying an active profile should not interrupt open streams.
+	if active && previous.TelegramSecret != "" && reflect.DeepEqual(previous, cfg) {
+		return nil
+	}
 	if active {
 		if err := stop(); err != nil {
 			return err

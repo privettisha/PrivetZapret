@@ -81,3 +81,20 @@ assert(d.dis.tcp.th_win==0)
 		t.Fatalf("window compensation: %v\n%s", err, out)
 	}
 }
+
+func TestLateYouTubeInitials(t *testing.T) {
+	for _, profile := range []string{"standard", "split", "ws", "tcp"} {
+		cfg := Config{YoutubeProfile: profile, Services: []string{"youtube"}}
+		script := nftTableScript(cfg)
+		for _, header := range []string{"0xc0 @th,72,32 0x00000001", "0xd0 @th,72,32 0x6b3343cf"} {
+			rule := "meta mark and 0x40000000 == 0 meta l4proto udp udp dport 443 ct original packets > 12 udp length >= 264 @th,64,8 & 0xf0 == " + header + " queue num 300 bypass"
+			if strings.Count(script, rule) != 1 || strings.Index(script, rule) < strings.Index(script, "ip daddr") {
+				t.Fatalf("missing or misplaced QUIC retry capture in %s", profile)
+			}
+		}
+		cfg.Services = []string{"discord"}
+		if strings.Contains(nftTableScript(cfg), "@th,") {
+			t.Fatal("YouTube capture without YouTube")
+		}
+	}
+}

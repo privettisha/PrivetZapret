@@ -28,7 +28,7 @@ const spotifyResolverProbeURL = "https://apresolve.spotify.com/?type=accesspoint
 const discordMediaProbeURL = "https://cdn.discordapp.com/"
 const soundcloudMediaProbeURL = "https://cf-media.sndcdn.com/"
 
-func connectivityCheck() map[string]EndpointCheck {
+func connectivityCheck(youtubeProfile string) map[string]EndpointCheck {
 	client := &http.Client{
 		Timeout:   5 * time.Second,
 		Transport: &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext, TLSHandshakeTimeout: 3 * time.Second},
@@ -53,7 +53,9 @@ func connectivityCheck() map[string]EndpointCheck {
 		go func(name, address string) {
 			var result EndpointCheck
 			if name == "video_server" {
-				result = videoRouteTest(client, youtubeHTTP3)
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				result = checkYouTubeProfile(ctx, client, youtubeProfile)
 			} else {
 				result = checkEndpoint(client, address)
 			}

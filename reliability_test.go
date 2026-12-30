@@ -210,3 +210,15 @@ func TestValidationDoesNotCompeteWithService(t *testing.T) {
 		}
 	}
 }
+
+func TestReapplyingActiveProfileKeepsStreams(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := saveConfig(path, "balanced"); err != nil {
+		t.Fatal(err)
+	}
+	want := loadConfig(path)
+	fail := func() error { t.Fatal("unchanged profile interrupted the service"); return nil }
+	if err := changeConfig(path, want, true, fail, fail); err != nil {
+		t.Fatal(err)
+	}
+}

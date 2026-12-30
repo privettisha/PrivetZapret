@@ -204,3 +204,48 @@ func TestLegacyConfigDoesNotEnableAutomaticSwitching(t *testing.T) {
 		t.Fatal("explicit opt-in not saved")
 	}
 }
+
+func TestPreserveYouTubeDuringOtherTuning(t *testing.T) {
+	for _, initialH3 := range []bool{false, true} {
+		env, cfg, applied := testTuneEnvironment(t)
+		env.Probe = func(_ context.Context, c Config, s string) serviceHealth {
+			changed := currentServiceProfile(c, "discord") != "standard"
+			if s == "youtube" {
+				return serviceHealth{Healthy: true, HTTP3Only: initialH3 || changed}
+			}
+			if !changed {
+				return serviceHealth{Failure: "tls"}
+			}
+			return serviceHealth{Healthy: true}
+		}
+		chosen, err := tuneService(context.Background(), "discord", env, 1)
+		if initialH3 {
+			if err != nil || chosen != "split" || len(*applied) != 1 {
+				t.Fatalf("unchanged QUIC support rejected: %s %v %v", chosen, err, *applied)
+			}
+		} else if err == nil || chosen != "standard" || currentServiceProfile(*cfg, "discord") != "standard" || len(*applied) != 2 {
+			t.Fatalf("lost existing YouTube TCP route: %s %v %v", chosen, err, *applied)
+		}
+	}
+}
+
+func TestYouTubeHistoryAndStableQUIC(t *testing.T) {
+	env, cfg, applied := testTuneEnvironment(t)
+	now := time.Now()
+	rememberProfile(env.History, "test-network", "youtube", "split", serviceHealth{Failure: "video-tls"}, now)
+	if rankedProfiles(env.History, "test-network", "youtube", "standard", now)[0] == "split" {
+		t.Fatal("recent video TLS failure ignored")
+	}
+	cfg.Services = []string{"youtube"}
+	env.Probe = func(context.Context, Config, string) serviceHealth {
+		return serviceHealth{Healthy: true, HTTP3Only: true}
+	}
+	m := newAdaptiveMonitor(env, func(work func() error) bool { t.Fatal("unnecessary switch"); return false })
+	m.blocked = func() bool { return false }
+	for i := 0; i < 5; i++ {
+		m.check(context.Background())
+	}
+	if len(*applied) != 0 || !strings.Contains(adaptiveSnapshot().Message, "HTTP/3") {
+		t.Fatalf("unexpected adaptive state %+v", adaptiveSnapshot())
+	}
+}

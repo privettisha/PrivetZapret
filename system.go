@@ -46,7 +46,7 @@ func systemDiagnostics() SystemReport {
 		TelegramMediaErrors:  recentTelegramMediaErrors(),
 		YouTubeWarpConnected: youtubeWarpConnected(),
 		DNSEnabled:           status.DNSEnabled, DNSActive: status.DNSActive,
-		Endpoints: connectivityCheck(),
+		Endpoints: connectivityCheck(status.YoutubeProfile),
 		Adaptive:  adaptiveSnapshot(),
 	}
 	if report.YouTubeWarpConnected {

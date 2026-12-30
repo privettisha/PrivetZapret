@@ -53,11 +53,7 @@ func probeService(ctx context.Context, cfg Config, service string) serviceHealth
 	client := newProbeClient()
 	defer client.CloseIdleConnections()
 	if service == "youtube" {
-		var fallback mediaProbe
-		if normalizeYoutubeProfile(cfg.YoutubeProfile) != "tcp" {
-			fallback = youtubeHTTP3
-		}
-		return youtubeHealth(youtubeMediaCheck(ctx, client, youtubeWSEnabled(cfg), fallback))
+		return youtubeHealth(checkYouTubeProfile(ctx, client, cfg.YoutubeProfile))
 	}
 	results := make(chan EndpointCheck, len(urls))
 	for _, address := range urls {
@@ -180,12 +176,22 @@ func tuneService(ctx context.Context, service string, env tuneEnvironment, budge
 	if !standardOnly && baseline.Failure != "tls" && baseline.Failure != "video-tls" && baseline.Failure != "tcp" && baseline.Failure != "connect" {
 		return current, errors.New(failureExplanation(baseline.Failure))
 	}
-	var guards []string
+	type guard struct {
+		id         string
+		requireTCP bool
+	}
+	var guards []guard
 	for _, other := range original.Services {
 		// Keep the four media sentinels. Probing every site on each candidate
 		// would multiply the cost of a single change by the whole catalogue.
-		if other != service && isMediaProbe(other) && env.Probe(ctx, original, other).Healthy {
-			guards = append(guards, other)
+		if other == service || !isMediaProbe(other) {
+			continue
+		}
+		previous := env.Probe(ctx, original, other)
+		if previous.Healthy {
+			// A change for another service can switch the entire engine.
+			// Preserve a working TCP route for browsers without HTTP/3.
+			guards = append(guards, guard{id: other, requireTCP: other == "youtube" && !previous.HTTP3Only})
 		}
 	}
 	attempts := 0
@@ -234,7 +240,8 @@ func tuneService(ctx context.Context, service string, env tuneEnvironment, budge
 		}
 		if healthy {
 			for _, other := range guards {
-				if !env.Probe(ctx, candidate, other).Healthy {
+				check := env.Probe(ctx, candidate, other.id)
+				if !check.Healthy || (other.requireTCP && check.HTTP3Only) {
 					lastFailure = "regression"
 					healthy = false
 					rememberProfile(env.History, network, service, profile, serviceHealth{Failure: "regression"}, time.Now())

@@ -718,7 +718,7 @@ func desktopWindow(a fyne.App, status Status, live bool) fyne.Window {
 						if id == "youtube" {
 							msg := "Сайт и видеосервер ответили. Профиль «" + profileNames[chosen] + "»."
 							if http3Only {
-								msg = "Профиль «" + profileNames[chosen] + "». Видеосервер ответил только по HTTP/3. Для воспроизведения разрешите QUIC в браузере."
+								msg = "Профиль «" + profileNames[chosen] + "». Видеосервер ответил только по HTTP/3. Если ролики идут, менять профиль не нужно."
 							}
 							dialog.ShowInformation("Проверка YouTube", msg, w)
 						}
@@ -729,9 +729,10 @@ func desktopWindow(a fyne.App, status Status, live bool) fyne.Window {
 		}
 	}
 	checkAll.OnTapped = func() {
+		youtubeProfile := status.YoutubeProfile
 		act(func() error {
 			fyne.Do(func() { catalogueState.SetText("Проверяем публичные адреса…") })
-			results := checkCatalogue(monitorCtx, serviceCatalog, func(r siteResult) {
+			results := checkCatalogue(monitorCtx, serviceCatalog, youtubeProfile, func(r siteResult) {
 				fyne.Do(func() {
 					l := siteLabels[r.Service.ID]
 					l.Importance = widget.WarningImportance

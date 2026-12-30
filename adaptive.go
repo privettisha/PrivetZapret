@@ -111,6 +111,9 @@ func (m *adaptiveMonitor) check(ctx context.Context) {
 		m.failures[service] = 0
 		rememberProfile(m.env.History, network, service, currentServiceProfile(cfg, service), result, m.now())
 		report.Message = "Соединение работает; профиль сохранён"
+		if service == "youtube" && result.HTTP3Only {
+			report.Message = "YouTube отвечает только по HTTP/3. Профиль сохранён"
+		}
 		setAdaptiveReport(report)
 		return
 	}

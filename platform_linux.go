@@ -520,14 +520,23 @@ func nftTableScript(cfg Config) string {
 	if youtubeWSEnabled(cfg) {
 		wsCapture = "    meta mark and 0x40000000 == 0 meta l4proto tcp tcp dport 443 queue num 300 bypass\n    meta l4proto tcp tcp dport 443 return\n"
 	}
+	// A browser can start another QUIC connection on a UDP tuple that
+	// conntrack already knows. Only requeue long-header Initials after the
+	// first batch. Keep ordinary video packets out of userspace.
+	var lateInitials string
+	if hasService(cfg.Services, "youtube") {
+		const prefix = "    meta mark and 0x40000000 == 0 meta l4proto udp udp dport 443 ct original packets > 12 udp length >= 264 "
+		lateInitials = prefix + "@th,64,8 & 0xf0 == 0xc0 @th,72,32 0x00000001 queue num 300 bypass\n" +
+			prefix + "@th,64,8 & 0xf0 == 0xd0 @th,72,32 0x6b3343cf queue num 300 bypass\n"
+	}
 	script := fmt.Sprintf(`table inet privetzapret {
   chain postrouting {
     type filter hook postrouting priority 101; policy accept;
     ip daddr { 2.26.225.138, 31.76.251.3 } accept
 %s    meta mark and 0x40000000 == 0 meta l4proto tcp tcp dport { 443, 2053, 2083, 2087, 2096, 8443 } ct original packets 1-12 queue num 300 bypass
     meta mark and 0x40000000 == 0 meta l4proto udp udp dport { %s } ct original packets 1-12 queue num 300 bypass
-  }
-`, wsCapture, udpPorts)
+%s  }
+`, wsCapture, udpPorts, lateInitials)
 	if cfg.AutoHostlist || youtubeWSEnabled(cfg) {
 		script += `  chain input {
     type filter hook input priority -101; policy accept;

@@ -14,7 +14,7 @@ import (
 const (
 	appName     = "PrivetZapret"
 	serviceName = "PrivetZapret"
-	appVersion  = "0.9.3"
+	appVersion  = "0.9.4"
 	tgProxyPort = 14430
 )
 

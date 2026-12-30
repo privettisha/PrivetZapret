@@ -105,7 +105,7 @@ func TestPublicCatalogueOnline(t *testing.T) {
 	if os.Getenv("PRIVETZAPRET_CHECK_CATALOG") != "1" {
 		t.Skip("requires explicit public network checks")
 	}
-	results := checkCatalogue(context.Background(), serviceCatalog, nil)
+	results := checkCatalogue(context.Background(), serviceCatalog, "standard", nil)
 	if len(results) != len(serviceCatalog) {
 		t.Fatal("incomplete")
 	}
@@ -143,4 +143,31 @@ func TestYouTubeStandardWithLearning(t *testing.T) {
 		t.Fatalf("incomplete learning fallback: %s", learn)
 	}
 	runEngineDry(t, dir, cfg)
+}
+
+func TestYouTubeEngineIsolation(t *testing.T) {
+	cfg := Config{YoutubeProfile: "standard", Mode: "balanced", Services: []string{"youtube", "discord", "telegram", "spotify", "tiktok", "soundcloud", "warp"}, AutoHostlist: true, Profiles: map[string]string{"spotify": "standard", "generic": "standard", "custom": "tcp", "steam": "tcp"}}
+	if !useProvenEngine(cfg) {
+		t.Fatal("inactive custom or game settings changed the working profile")
+	}
+	before := platformEngineLaunch(".", cfg)
+	cfg.GameMode = true
+	after := platformEngineLaunch(".", cfg)
+	if before.Path != after.Path || strings.Join(before.Args, " ") != strings.Join(after.Args, " ") {
+		t.Fatal("unused game mode changed standard YouTube")
+	}
+	cfg.Services = append(cfg.Services, "steam")
+	if useProvenEngine(cfg) {
+		t.Fatal("active game needs zapret2")
+	}
+	advanced := strings.Join(platformEngineLaunch(".", cfg).Args, " ")
+	for _, profile := range strings.Split(advanced, "--new") {
+		if strings.Contains(profile, "selected-youtube-media.txt") && strings.Contains(profile, "--filter-udp=443") {
+			if !strings.Contains(profile, "--lua-desync=fake:blob=quic_google:") || strings.Contains(profile, "--lua-desync=drop") {
+				t.Fatal("another service disabled YouTube QUIC")
+			}
+			return
+		}
+	}
+	t.Fatal("missing zapret2 media profile")
 }

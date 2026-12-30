@@ -34,6 +34,17 @@ func youtubeCacheURL(body io.Reader) string {
 
 type mediaProbe func(context.Context, string) EndpointCheck
 
+// The diagnostic report, catalogue and profile tuner must test the same
+// transports. An explicit TCP-only profile cannot pass on a QUIC response.
+func checkYouTubeProfile(ctx context.Context, client *http.Client, profile string) EndpointCheck {
+	profile = normalizeYoutubeProfile(profile)
+	var fallback mediaProbe
+	if profile != "tcp" {
+		fallback = youtubeHTTP3
+	}
+	return youtubeMediaCheck(ctx, client, profile == "ws" || profile == "ws-split", fallback)
+}
+
 // Only direct profiles may use UDP. A SOCKS proxy or a TCP-only profile must
 // never leak the probe to a different route, even on a TCP timeout.
 func youtubeHTTP3(ctx context.Context, target string) EndpointCheck {

@@ -74,7 +74,7 @@ func rememberProfile(path, network, service, profile string, health serviceHealt
 	if path == "" || network == "" {
 		return
 	}
-	if !health.Healthy && health.Failure != "tls" && health.Failure != "invalid" && health.Failure != "regression" {
+	if !health.Healthy && health.Failure != "tls" && health.Failure != "video-tls" && health.Failure != "invalid" && health.Failure != "regression" {
 		return
 	}
 	profileHistoryMu.Lock()
