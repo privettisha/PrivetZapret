@@ -194,3 +194,19 @@ func TestPreserveDamagedConfigBeforeInstallerOrServiceStop(t *testing.T) {
 		t.Error("original settings lost")
 	}
 }
+
+func TestValidationDoesNotCompeteWithService(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "check dir")
+	for _, bin := range []string{"winws.exe", "winws2.exe", "nfqws", "nfqws2"} {
+		live := []string{"--filter-tcp=443", "--hostlist=selected.txt"}
+		launch := engineLaunch{Path: filepath.Join("engine", bin), Args: append([]string(nil), live...)}
+		got := launch.validationArgs(dir)
+		want := []string{"--dry-run"}
+		if strings.HasSuffix(bin, ".exe") {
+			want = append(want, "--wf-save="+filepath.Join(dir, "check-filter.txt"))
+		}
+		if !reflect.DeepEqual(got, append(want, live...)) || !reflect.DeepEqual(live, launch.Args) {
+			t.Fatalf("%s: check %q runtime %q", bin, got, launch.Args)
+		}
+	}
+}

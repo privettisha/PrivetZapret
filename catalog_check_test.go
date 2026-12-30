@@ -20,11 +20,13 @@ func TestEngineMatrix(t *testing.T) {
 		t.Fatal(err)
 	}
 	seen := map[string]bool{}
+	var all []string
 	for _, s := range serviceCatalog {
 		if seen[s.ID] || len(s.Domains) == 0 {
 			t.Fatal("invalid catalogue entry", s.ID)
 		}
 		seen[s.ID] = true
+		all = append(all, s.ID)
 		u, err := url.Parse(catalogueURL(s))
 		if err != nil || u.Scheme != "https" || domainName(u.Hostname()) == "" {
 			t.Fatal("invalid probe", s.ID)
@@ -56,6 +58,7 @@ func TestEngineMatrix(t *testing.T) {
 		}
 	}
 	for _, cfg := range []Config{
+		{Services: all, AutoHostlist: true, GameMode: true, YoutubeProfile: "ws-split", CustomDomains: []string{"custom.example.org"}, ExcludeDomains: []string{"skip.example.org"}},
 		{Services: []string{}, CustomDomains: []string{"only.example.org"}},
 		{Services: []string{"youtube", "warp", "discord"}, CustomDomains: []string{"sample.example.org"}, Profiles: map[string]string{"custom": "split", "warp": "alternative"}},
 		{Services: []string{"youtube", "cod", "fortnite"}, GameMode: true},
@@ -80,10 +83,21 @@ func runEngineDry(t *testing.T, dir string, cfg Config) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, engine, append([]string{"--dry-run"}, launch.Args...)...)
+	cmd := exec.CommandContext(ctx, engine, launch.validationArgs(dir)...)
 	cmd.Dir = dir
+	filter := filepath.Join(dir, "check-filter.txt")
+	if runtime.GOOS == "windows" {
+		if err := os.Remove(filter); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+	}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %.600s", err, out)
+	}
+	if runtime.GOOS == "windows" {
+		if info, err := os.Stat(filter); err != nil || info.Size() == 0 {
+			t.Fatalf("no validated filter for %s: %v", engine, err)
+		}
 	}
 }
 

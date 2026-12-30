@@ -610,7 +610,13 @@ func platformOpenBrowser(url string) {
 
 func platformQuietCommand(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true} }
 
-func platformEngineLaunch(engineDir string, cfg Config) engineLaunch {
+func platformEngineLaunch(dataDir string, cfg Config) engineLaunch {
+	if useProvenEngine(cfg) {
+		return engineLaunch{Path: filepath.Join(windowsClassicDir(), "winws.exe"), Dir: windowsClassicDir(), Args: provenWindowsStrategyArgs(dataDir, cfg)}
+	}
+	// Repeating absolute paths per profile can exceed CreateProcess's command
+	// line limit with the full catalogue. Resolve the lists in the child cwd.
+	const engineDir = "."
 	args := []string{
 		"--wf-tcp-out=443,2053,2083,2087,2096,8443",
 		"--wf-udp-out=443,19294-19344,50000-50100",
@@ -627,12 +633,6 @@ func platformEngineLaunch(engineDir string, cfg Config) engineLaunch {
 	if youtubeWSEnabled(cfg) {
 		args = append(args, "--wf-tcp-empty=1", "--wf-raw-part=@"+filepath.Join(engineDir, "windivert_part.youtube_ws.txt"))
 	}
-	enginePath, engineWorkDir := filepath.Join(windowsEngineDir(), "winws2.exe"), windowsEngineDir()
-	if useProvenEngine(cfg) {
-		args = provenWindowsStrategyArgs(engineDir, cfg)
-		enginePath, engineWorkDir = filepath.Join(windowsClassicDir(), "winws.exe"), windowsClassicDir()
-	} else {
-		args = append(args, strategyArgsConfig(engineDir, cfg)...)
-	}
-	return engineLaunch{Path: enginePath, Dir: engineWorkDir, Args: args}
+	args = append(args, strategyArgsConfig(engineDir, cfg)...)
+	return engineLaunch{Path: filepath.Join(windowsEngineDir(), "winws2.exe"), Dir: dataDir, Args: args}
 }
