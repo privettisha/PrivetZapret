@@ -14,7 +14,7 @@ import (
 const (
 	appName     = "PrivetZapret"
 	serviceName = "PrivetZapret"
-	appVersion  = "0.8.1"
+	appVersion  = "0.9.0"
 	tgProxyPort = 14430
 )
 
@@ -138,7 +138,7 @@ func saveConfig(path, mode string) error {
 func saveServices(path string, services []string) error {
 	cfg := loadConfig(path)
 	cfg.Services = normalizeServices(services)
-	if len(cfg.Services) == 0 {
+	if len(cfg.Services) == 0 && len(cfg.CustomDomains) == 0 {
 		return fmt.Errorf("выберите хотя бы один сервис")
 	}
 	return saveConfigValue(path, cfg)
@@ -153,7 +153,25 @@ func saveYoutubeProfile(path, profile string) error {
 	return saveConfigValue(path, cfg)
 }
 
+func checkSavedConfig(path string) error {
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var parsed *Config
+	if json.Unmarshal(data, &parsed) != nil || parsed == nil {
+		return fmt.Errorf("файл настроек повреждён. Сохраните копию config.json перед восстановлением")
+	}
+	return nil
+}
+
 func saveConfigValue(path string, cfg Config) error {
+	if err := checkSavedConfig(path); err != nil {
+		return err
+	}
 	cfg.CustomDomains = normalizeDomains(cfg.CustomDomains)
 	cfg.ExcludeDomains = normalizeDomains(cfg.ExcludeDomains)
 	cfg.Profiles = normalizeProfiles(cfg.Profiles)
@@ -171,8 +189,17 @@ func saveConfigValue(path string, cfg Config) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(b, '\n'), 0600); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(path), ".config-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	_, err = f.Write(append(b, '\n'))
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
 		return err
 	}
 	if err := platformProtectConfig(tmp); err != nil {
@@ -183,34 +210,6 @@ func saveConfigValue(path string, cfg Config) error {
 		return fmt.Errorf("save config: %w", err)
 	}
 	return nil
-}
-
-func normalizeDomains(values []string) []string {
-	seen := make(map[string]bool)
-	var out []string
-	for _, raw := range values {
-		domain := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
-		if len(domain) < 4 || len(domain) > 253 || strings.Contains(domain, "..") {
-			continue
-		}
-		valid := true
-		for _, label := range strings.Split(domain, ".") {
-			if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-				valid = false
-				break
-			}
-			for _, ch := range label {
-				if ch != '-' && (ch < 'a' || ch > 'z') && (ch < '0' || ch > '9') {
-					valid = false
-				}
-			}
-		}
-		if valid && strings.Contains(domain, ".") && !seen[domain] {
-			out = append(out, domain)
-			seen[domain] = true
-		}
-	}
-	return out
 }
 
 func normalizeProfiles(profiles map[string]string) map[string]string {

@@ -38,6 +38,11 @@ func provenLinuxStrategyArgs(dir string, cfg Config) []string {
 			args = appendLegacyServiceProfile(args, dir, id, profile, tcpRepeats, exclude)
 		}
 	}
+	if len(cfg.CustomDomains) > 0 {
+		if profile := customProfile(cfg); profile != "" && profile != "standard" {
+			args = appendLegacyServiceProfile(args, dir, "custom", profile, tcpRepeats, exclude)
+		}
+	}
 	args = append(args, "--filter-udp=443", "--hostlist="+all)
 	args = append(args, exclude...)
 	args = append(args,
@@ -110,6 +115,10 @@ func appendLegacyServiceProfile(args []string, dir, id, profile string, repeats 
 }
 
 func useProvenEngine(cfg Config) bool {
+	// Game STUN and automatic list learning are implemented by zapret2.
+	if cfg.GameMode && hasGameService(cfg.Services) || cfg.AutoHostlist {
+		return false
+	}
 	if !hasService(cfg.Services, "youtube") || normalizeYoutubeProfile(cfg.YoutubeProfile) != "standard" {
 		return false
 	}

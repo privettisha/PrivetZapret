@@ -53,6 +53,13 @@ jobs:
               --dpi-desync="$method" --dpi-desync-split-pos=1,midsld \
               --dpi-desync-fooling=md5sig,badseq --dpi-desync-repeats=4
           done
+      - uses: actions/setup-go@v5
+        if: runner.os == 'Windows'
+        with:
+          go-version-file: go.mod
+      - name: Check all Windows catalogue profiles without touching the network
+        if: runner.os == 'Windows'
+        run: go test -tags ci -run '^TestEngineMatrix$' -count=1 -timeout 6m .
       - name: Fetch pinned TG WS Proxy source
         shell: bash
         run: |
@@ -79,6 +86,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Verify pinned engines and Lua modules
+        run: sha256sum -c build/engines.sha256
       - name: Install desktop build tools
         run: sudo apt-get update && sudo apt-get install -y gcc libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev mingw-w64
       - uses: actions/setup-go@v5

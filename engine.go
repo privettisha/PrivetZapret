@@ -220,7 +220,7 @@ func strategyArgsConfig(dir string, cfg Config) []string {
 		args = appendHostProfile(args, p("selected-"+id+".txt"), profile, repeats, split, proxyExcludes, exclude)
 	}
 	if len(cfg.CustomDomains) > 0 {
-		args = appendHostProfile(args, p("selected-custom.txt"), cfg.Profiles["custom"], repeats, split, proxyExcludes, exclude)
+		args = appendHostProfile(args, p("selected-custom.txt"), customProfile(cfg), repeats, split, proxyExcludes, exclude)
 	}
 	if cfg.AutoHostlist {
 		fake, splitMode, quic := profileStrategy(cfg.Profiles["generic"], repeats, split)
@@ -301,4 +301,11 @@ const warpIngressIPs = "162.159.192.0/24,162.159.193.0/24,162.159.197.0/24,2606:
 
 func warpBypassProfile() []string {
 	return []string{"--filter-tcp=443", "--filter-udp=443", "--ipset-ip=" + warpIngressIPs, "--new"}
+}
+
+func customProfile(cfg Config) string {
+	if profile := cfg.Profiles["custom"]; profile != "" {
+		return profile
+	}
+	return cfg.Profiles["generic"]
 }

@@ -3,7 +3,6 @@
 package main
 
 import (
-	"context"
 	"embed"
 	"errors"
 	"fmt"
@@ -28,7 +27,7 @@ var linuxPayload embed.FS
 func platformHandleSpecialMode() bool {
 	if len(os.Args) > 1 && os.Args[1] == "--silent-install" {
 		time.Sleep(2 * time.Second)
-		if err := platformInstall(loadConfig(linuxConfigPath()).Mode); err != nil {
+		if err := installRuntime(loadConfig(linuxConfigPath()).Mode, len(os.Args) < 3 || os.Args[2] != "--stopped"); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -95,7 +94,13 @@ func platformStatus() Status {
 	return status
 }
 
-func platformInstall(mode string) error {
+func installRuntime(mode string, start bool) error {
+	if err := checkSavedConfig(platformConfigPath()); err != nil {
+		return err
+	}
+	if _, err := linuxPayload.ReadFile("payload/linux/PrivetTgWs"); err != nil {
+		return errors.New("в сборке отсутствует модуль Telegram. Скачайте полный файл из релиза")
+	}
 	if platformStatus().Installed {
 		if err := platformStop(); err != nil {
 			return err
@@ -144,7 +149,7 @@ func platformInstall(mode string) error {
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(dst, bin, 0755); err != nil {
+		if err := replaceProgram(dst, bin); err != nil {
 			return err
 		}
 	}
@@ -178,6 +183,9 @@ WantedBy=multi-user.target
 	}
 	if out, err := exec.Command("systemctl", "daemon-reload").CombinedOutput(); err != nil {
 		return fmt.Errorf("systemd: %s", strings.TrimSpace(string(out)))
+	}
+	if !start {
+		return nil
 	}
 	return startLinuxService()
 }
@@ -291,135 +299,18 @@ func stopLinuxEngines() error {
 	return errors.Join(stopErr, errors.New("движки не завершились после остановки"))
 }
 
-func platformSetMode(mode string) error {
-	wasActive := platformStatus().Active
-	if wasActive {
-		if err := platformStop(); err != nil {
-			return err
-		}
-	}
-	if err := saveConfig(linuxConfigPath(), mode); err != nil {
-		return err
-	}
-	if wasActive {
-		return platformStart()
-	}
-	return nil
-}
-
-func platformSetServices(services []string) error {
-	wasActive := platformStatus().Active
-	if wasActive {
-		if err := platformStop(); err != nil {
-			return err
-		}
-	}
-	if err := saveServices(linuxConfigPath(), services); err != nil {
-		return err
-	}
-	if wasActive {
-		return platformStart()
-	}
-	return nil
-}
-
-func platformSetYoutubeProfile(profile string) error {
-	if normalizeYoutubeProfile(profile) != profile {
-		return errors.New("неизвестный профиль YouTube")
-	}
-	previous := loadConfig(linuxConfigPath()).YoutubeProfile
-	wasActive := platformStatus().Active
-	if wasActive {
-		if err := platformStop(); err != nil {
-			return err
-		}
-	}
-	if err := saveYoutubeProfile(linuxConfigPath(), profile); err != nil {
-		if wasActive {
-			_ = platformStart()
-		}
-		return err
-	}
-	if wasActive {
-		if err := platformStart(); err != nil {
-			_ = saveYoutubeProfile(linuxConfigPath(), previous)
-			_ = platformStart()
-			return err
-		}
-	}
-	return nil
-}
-
 func platformConfigPath() string { return linuxConfigPath() }
 
 func platformProtectConfig(_ string) error { return nil }
 
-func platformSetDNS(rawURL string, enabled bool) error {
-	cfg := loadConfig(linuxConfigPath())
-	if rawURL == "" && !enabled {
-		cfg.DNSURL = ""
-	} else if rawURL != "" {
-		endpoint, err := validateDNSEndpoint(rawURL)
-		if err != nil {
-			return err
-		}
-		cfg.DNSURL = endpoint
+func platformOriginalDNS() ([]string, error) {
+	state, err := readLinuxDNSState()
+	if errors.Is(err, os.ErrNotExist) {
+		state, err = snapshotLinuxDNS(linuxResolvPath)
 	}
-	if enabled {
-		if cfg.DNSURL == "" {
-			return errors.New("вставьте адрес DoH или DoT")
-		}
-		if !platformStatus().Active {
-			return errors.New("сначала запустите PrivetZapret")
-		}
-		state, err := readLinuxDNSState()
-		if errors.Is(err, os.ErrNotExist) {
-			state, err = snapshotLinuxDNS(linuxResolvPath)
-		}
-		if err != nil {
-			return err
-		}
-		proxy, err := newDNSProxy(cfg.DNSURL, state.Original)
-		if err != nil {
-			return err
-		}
-		defer proxy.Close()
-		query := []byte{0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0, 0, 1, 0, 1}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if answer, err := proxy.secure(ctx, query); err != nil {
-			return fmt.Errorf("DNS-сервер не ответил: %w", err)
-		} else if answer[3]&15 == 2 || answer[3]&15 == 5 {
-			return errors.New("DNS-сервер временно не может выполнить запрос; прежние настройки сохранены")
-		}
-	}
-	cfg.DNSEnabled = enabled
-	return platformApplyConfig(cfg)
+	return state.Original, err
 }
-
-func platformApplyConfig(cfg Config) error {
-	previous := loadConfig(linuxConfigPath())
-	wasActive := platformStatus().Active
-	if wasActive {
-		if err := platformStop(); err != nil {
-			return err
-		}
-	}
-	if err := saveConfigValue(linuxConfigPath(), cfg); err != nil {
-		if wasActive {
-			_ = platformStart()
-		}
-		return err
-	}
-	if wasActive {
-		if err := platformStart(); err != nil {
-			_ = saveConfigValue(linuxConfigPath(), previous)
-			_ = platformStart()
-			return err
-		}
-	}
-	return nil
-}
+func platformRestoreDNS() error { return restoreLinuxDNS() }
 
 func platformRepair() error {
 	if !platformStatus().Installed {
@@ -485,7 +376,7 @@ func runLinuxDaemon() error {
 	}
 	_ = deleteNftTable()
 	cfg := loadConfig(linuxConfigPath())
-	if len(cfg.Services) == 0 {
+	if len(cfg.Services) == 0 && len(cfg.CustomDomains) == 0 {
 		return errors.New("не выбран ни один сервис")
 	}
 	if err := writeSelectedHostlistsConfig(linuxInstallDir, cfg); err != nil {
@@ -545,7 +436,7 @@ func runLinuxDaemon() error {
 		}
 		return err
 	}
-	go autoUpdateLoop()
+
 	defer func() {
 		_ = cmd.Process.Kill()
 		if tgCmd != nil {
@@ -563,7 +454,7 @@ func runLinuxDaemon() error {
 		if err != nil {
 			return err
 		}
-		proxy, err := newDNSProxy(cfg.DNSURL, state.Original)
+		proxy, err := configuredProxy(cfg, state.Original)
 		if err != nil {
 			return err
 		}

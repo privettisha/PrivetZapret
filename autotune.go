@@ -27,6 +27,9 @@ func serviceProbeURLs(service string) []string {
 	case "soundcloud":
 		return []string{soundcloudMediaProbeURL, "https://soundcloud.com/"}
 	}
+	if item, ok := serviceByID(service); ok && service != "telegram" && service != "warp" {
+		return []string{catalogueURL(item)}
+	}
 	return nil
 }
 
@@ -165,7 +168,9 @@ func tuneService(ctx context.Context, service string, env tuneEnvironment, budge
 	}
 	var guards []string
 	for _, other := range original.Services {
-		if other != service && len(serviceProbeURLs(other)) > 0 && env.Probe(ctx, original, other).Healthy {
+		// Keep the four media sentinels. Probing every site on each candidate
+		// would multiply the cost of a single change by the whole catalogue.
+		if other != service && isMediaProbe(other) && env.Probe(ctx, original, other).Healthy {
 			guards = append(guards, other)
 		}
 	}
@@ -258,6 +263,9 @@ func usableProbe(service, url string, check EndpointCheck) bool {
 	if url == youtubeMediaProbeURL || url == youtubeWarpMediaProbeURL {
 		return check.HTTPCode >= 200 && check.HTTPCode < 300 || check.HTTPCode == 404
 	}
+	if service != "spotify" && service != "soundcloud" && service != "discord" && service != "youtube" {
+		return check.HTTPCode >= 200 && check.HTTPCode < 400
+	}
 	// Login and site roots legitimately redirect (notably Spotify). The
 	// client does not follow them, so a 3xx still proves this host answered.
 	return check.HTTPCode >= 200 && check.HTTPCode < 400 || check.HTTPCode == 403 || check.HTTPCode == 404
@@ -274,4 +282,12 @@ func autoTuneProbeContext(ctx context.Context, client *http.Client, address stri
 		return checkEndpointContext(ctx, client, address)
 	}
 	return result
+}
+
+func isMediaProbe(service string) bool {
+	switch service {
+	case "youtube", "discord", "spotify", "soundcloud":
+		return true
+	}
+	return false
 }

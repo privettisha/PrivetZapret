@@ -9,6 +9,9 @@ import (
 )
 
 type SystemReport struct {
+	Warp                 string                   `json:"warp"`
+	DomainCount          int                      `json:"domain_count"`
+	ExcludeCount         int                      `json:"exclude_count"`
 	Time                 string                   `json:"time"`
 	Version              string                   `json:"version"`
 	InstalledVersion     string                   `json:"installed_version,omitempty"`
@@ -34,6 +37,7 @@ type SystemReport struct {
 func systemDiagnostics() SystemReport {
 	status := platformStatus()
 	report := SystemReport{
+		Warp: currentWarpView().Text, DomainCount: len(status.CustomDomains), ExcludeCount: len(status.ExcludeDomains),
 		Time: time.Now().Format(time.RFC3339), Version: appVersion, InstalledVersion: status.InstalledVersion,
 		Platform: status.Platform, Installed: status.Installed, Active: status.Active, EngineProcesses: status.EngineProcesses,
 		Services: status.Services, Profiles: status.Profiles,

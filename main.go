@@ -4,8 +4,10 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,14 +36,18 @@ func main() {
 
 func runDesktop() {
 	a := app.NewWithID("ru.privetdns.PrivetZapret")
+	w := desktopWindow(a, platformStatus(), true)
+	w.ShowAndRun()
+}
+
+func desktopWindow(a fyne.App, status Status, live bool) fyne.Window {
 	a.SetIcon(fyne.NewStaticResource("icon.svg", iconSVG))
 	a.Settings().SetTheme(newPrivetTheme())
 	w := a.NewWindow("PrivetZapret")
-	w.Resize(fyne.NewSize(820, 740))
-	status := platformStatus()
+	w.Resize(fyne.NewSize(1010, 735))
 	var operationMu sync.Mutex
 	monitorCtx, stopMonitor := context.WithCancel(context.Background())
-	defer func() { stopMonitor() }()
+
 	var leaseMu sync.Mutex
 	var stopLease func()
 	ensureLease := func() error {
@@ -64,7 +70,7 @@ func runDesktop() {
 			stopLease = nil
 		}
 	}
-	if status.Installed || status.Active {
+	if live && (status.Installed || status.Active) {
 		if err := ensureLease(); err != nil {
 			dialog.ShowError(err, w)
 		}
@@ -78,7 +84,8 @@ func runDesktop() {
 	upgrade := widget.NewButton("Обновить и включить", nil)
 	upgrade.Importance = widget.HighImportance
 	remove := widget.NewButton("Удалить PrivetZapret", nil)
-	refresh := widget.NewButton("Обновить", nil)
+	refresh := widget.NewButtonWithIcon("", theme.ViewRefreshIcon(), nil)
+	refresh.Importance = widget.LowImportance
 	mode := widget.NewSelect([]string{"Совместимый", "Сбалансированный", "Сильный"}, nil)
 	modeIDs := map[string]string{"Совместимый": "compatible", "Сбалансированный": "balanced", "Сильный": "strong"}
 	modeNames := map[string]string{"compatible": "Совместимый", "balanced": "Сбалансированный", "strong": "Сильный"}
@@ -86,16 +93,21 @@ func runDesktop() {
 	profileIDs := map[string]string{"Стандарт": "standard", "Разделение": "split", "Альтернативный": "alternative", "Без QUIC": "tcp", "YouTube WS": "ws", "YouTube WS 2": "ws-split"}
 	profileNames := map[string]string{"standard": "Стандарт", "split": "Разделение", "alternative": "Альтернативный", "tcp": "Без QUIC", "ws": "YouTube WS", "ws-split": "YouTube WS 2"}
 	applyMode := widget.NewButton("Применить режим", nil)
-	applyProfile := widget.NewButton("Применить профиль", nil)
-	autoYouTube := widget.NewButton("Подобрать автоматически", nil)
+	applyProfile := widget.NewButton("Применить", nil)
+	autoYouTube := widget.NewButton("Подобрать", nil)
 	videoWarp := widget.NewButton("Открыть YouTube через WARP", nil)
 	videoWarp.Importance = widget.HighImportance
 	stopVideoWarp := widget.NewButton("Отключить видеомаршрут WARP", nil)
 	videoWarpState := widget.NewLabel("")
 	videoWarpState.Wrapping = fyne.TextWrapWord
 	serviceChecks := make(map[string]*widget.Check)
+	siteLabels := map[string]*widget.Label{}
+	serviceTune := map[string]*widget.Button{}
+	checkAll := widget.NewButtonWithIcon("Проверить все", theme.SearchIcon(), nil)
+	catalogueState := caption("Проверка открывает публичные адреса сервисов. Вход, звонки, игры и воспроизведение проверяйте в приложении.")
+	catalogueState.Wrapping = fyne.TextWrapWord
 	serviceSearch := widget.NewEntry()
-	serviceSearch.SetPlaceHolder("Найти сервис")
+	serviceSearch.SetPlaceHolder("Найти по названию, категории или домену")
 	serviceList := container.NewVBox()
 	serviceSummary := widget.NewLabel("")
 	refreshServiceSummary := func() {
@@ -110,20 +122,28 @@ func runDesktop() {
 	for _, service := range serviceCatalog {
 		check := widget.NewCheck(service.Name, func(bool) { refreshServiceSummary() })
 		serviceChecks[service.ID] = check
+		siteLabels[service.ID] = caption(service.Description)
+		if len(serviceProbeURLs(service.ID)) > 0 {
+			serviceTune[service.ID] = widget.NewButton("Подобрать", nil)
+		}
 	}
 	renderServiceList := func(query string) {
 		query = strings.ToLower(strings.TrimSpace(query))
 		objects := make([]fyne.CanvasObject, 0, len(serviceCatalog)+8)
 		category := ""
 		for _, service := range serviceCatalog {
-			if query != "" && !strings.Contains(strings.ToLower(service.Name+" "+service.Category+" "+service.Description), query) {
+			if query != "" && !strings.Contains(strings.ToLower(service.Name+" "+service.Category+" "+service.Description+" "+strings.Join(service.Domains, " ")), query) {
 				continue
 			}
 			if service.Category != category {
 				category = service.Category
 				objects = append(objects, widget.NewLabelWithStyle(category, fyne.TextAlignLeading, fyne.TextStyle{Bold: true}))
 			}
-			objects = append(objects, serviceChecks[service.ID])
+			var tune fyne.CanvasObject
+			if b := serviceTune[service.ID]; b != nil {
+				tune = b
+			}
+			objects = append(objects, container.NewBorder(nil, nil, nil, tune, container.NewGridWithColumns(2, serviceChecks[service.ID], siteLabels[service.ID])))
 		}
 		if len(objects) == 0 {
 			objects = append(objects, widget.NewLabel("Сервис не найден"))
@@ -132,6 +152,11 @@ func runDesktop() {
 		serviceList.Refresh()
 	}
 	serviceSearch.OnChanged = renderServiceList
+	clearAll := widget.NewButton("Снять выбор", func() {
+		for _, check := range serviceChecks {
+			check.SetChecked(false)
+		}
+	})
 	selectDefault := widget.NewButton("Основные", func() {
 		for _, service := range serviceCatalog {
 			serviceChecks[service.ID].SetChecked(service.Default)
@@ -146,10 +171,10 @@ func runDesktop() {
 	applyServices.Importance = widget.HighImportance
 	customDomains := widget.NewMultiLineEntry()
 	customDomains.SetPlaceHolder("example.com — один домен в строке")
-	customDomains.SetMinRowsVisible(3)
+	customDomains.SetMinRowsVisible(5)
 	excludeDomains := widget.NewMultiLineEntry()
 	excludeDomains.SetPlaceHolder("example.org — один домен в строке")
-	excludeDomains.SetMinRowsVisible(3)
+	excludeDomains.SetMinRowsVisible(4)
 	autoHostlist := widget.NewCheck("Автоматически находить заблокированные домены", nil)
 	gameMode := widget.NewCheck("Игровые UDP правила", nil)
 	autoUpdate := widget.NewCheck("Автоматические обновления", nil)
@@ -161,14 +186,20 @@ func runDesktop() {
 	spotifyProfile := widget.NewSelect([]string{"Стандарт", "Разделение", "Альтернативный", "Без QUIC"}, nil)
 	autoSpotify := widget.NewButton("Подобрать профиль Spotify", nil)
 	saveSettings := widget.NewButton("Сохранить настройки", nil)
-	autoDiscord := widget.NewButton("Подобрать профиль Discord", nil)
-	applyDiscord := widget.NewButton("Применить профиль Discord", nil)
-	dnsInput := widget.NewEntry()
+	autoDiscord := widget.NewButton("Подобрать", nil)
+	applyDiscord := widget.NewButton("Применить", nil)
+	dnsInput := widget.NewPasswordEntry()
 	dnsInput.SetPlaceHolder("https://dns.example/dns-query или tls://dns.example")
-	dnsEnable := widget.NewCheck("Использовать как системный DNS", nil)
+	testDNS := widget.NewButtonWithIcon("Проверить", theme.SearchIcon(), nil)
+	pasteDNS := widget.NewButtonWithIcon("Вставить", theme.ContentPasteIcon(), nil)
+	resetDNS := widget.NewButton("Вернуть системный DNS", nil)
+	dnsResult := caption("")
+	dnsResult.Hide()
+	dnsInput.OnChanged = func(string) { dnsResult.Hide() }
 	dnsState := widget.NewLabel("")
 	dnsState.Wrapping = fyne.TextWrapWord
-	applyDNS := widget.NewButton("Применить DNS", nil)
+	applyDNS := widget.NewButton("Включить DNS", nil)
+	applyDNS.Importance = widget.HighImportance
 	telegramState := widget.NewLabel("")
 	telegramState.Wrapping = fyne.TextWrapWord
 	telegramRoute := widget.NewSelect([]string{"Медиа (DC4 + резерв)", "Прямой (DC2 + DC4)", "Только резерв", "WebSocket без HTTP/2"}, nil)
@@ -177,7 +208,7 @@ func runDesktop() {
 	applyTelegramRoute := widget.NewButton("Применить маршрут Telegram", nil)
 	telegramOpen := widget.NewButton("Подключить в Telegram", nil)
 	telegramCopy := widget.NewButton("Скопировать ссылку", nil)
-	report := widget.NewLabel("Нажмите «Проверить соединение».")
+	report := widget.NewLabel("Результат покажет состояние службы, Telegram и доступность сайтов и медиасерверов.")
 	report.Wrapping = fyne.TextWrapWord
 	reportJSON := ""
 	copyReport := widget.NewButton("Скопировать отчёт", nil)
@@ -201,13 +232,52 @@ func runDesktop() {
 			platformOpenBrowser("https://developers.cloudflare.com/warp-client/get-started/linux/")
 		}
 	})
+	warpChoice := widget.NewSelect([]string{"Как в WARP", "MASQUE", "WireGuard"}, nil)
+	warpChoice.SetSelectedIndex(0)
+	warpViewState := warpView{Text: "Проверяем клиент Cloudflare…"}
+	prepareWarp := widget.NewButton("Подготовить WARP", nil)
+	saveDomains := widget.NewButtonWithIcon("Применить домены", theme.ConfirmIcon(), nil)
+	saveDomains.Importance = widget.HighImportance
+	domainCounts := caption("")
+	domainChanged := func(string) {
+		domains, skip, err := parseDomainLists(customDomains.Text, excludeDomains.Text)
+		if err != nil {
+			domainCounts.Importance = widget.DangerImportance
+			domainCounts.SetText(err.Error())
+			return
+		}
+		domainCounts.Importance = widget.LowImportance
+		domainCounts.SetText(fmt.Sprintf("Своих доменов  %d / %d     ·     Исключений  %d / %d", len(domains), maxDomains, len(skip), maxDomains))
+	}
+	customDomains.OnChanged = domainChanged
+	excludeDomains.OnChanged = domainChanged
+	saveUpdates := widget.NewButton("Сохранить", nil)
+	reopenButton := widget.NewButton("Открыть установленную версию", func() { upgrade.OnTapped() })
+	reopenButton.Importance = widget.HighImportance
+	reopenButton.Hide()
+	updateNote := caption("Используются стабильные релизы с GitHub. Перед установкой проверяется SHA-256.")
+	feedback := widget.NewLabel("")
+	feedback.Importance = widget.SuccessImportance
+	activity := widget.NewProgressBarInfinite()
+	activity.Stop()
+	activity.Hide()
+	overview := caption("")
+	versionState := caption("")
 	busy := false
+	firstLoad := true
+	installing := false
+	handoff := false
+
 	updateView := func(s Status, loadFields bool) {
+		prev := status
 		status = s
+		olderWindow := s.Installed && newerVersion(s.InstalledVersion, appVersion)
 		if s.Active {
-			state.SetText("Включено")
+			state.SetText("Подключено")
+			state.Importance = widget.SuccessImportance
+			primary.SetIcon(theme.MediaStopIcon())
 			primary.SetText("Выключить")
-			primary.Importance = widget.DangerImportance
+			primary.Importance = widget.MediumImportance
 		} else if s.Installed {
 			state.SetText("Выключено")
 			if s.NeedsUpdate {
@@ -221,23 +291,56 @@ func runDesktop() {
 			primary.SetText("Установить и включить")
 			primary.Importance = widget.HighImportance
 		}
+		if !s.Active {
+			state.Importance = widget.MediumImportance
+			primary.SetIcon(theme.MediaPlayIcon())
+		}
+		state.Refresh()
 		primary.Refresh()
 		installedVersionText := s.InstalledVersion
 		if installedVersionText == "" {
 			installedVersionText = "неизвестна"
 		}
-		if s.NeedsUpdate {
-			detail.SetText(fmt.Sprintf("%s · установлена версия %s, в окне %s · процессов движка: %d. Обновите службу, чтобы новые правила заработали.", s.Platform, installedVersionText, appVersion, s.EngineProcesses))
-			upgrade.Show()
-		} else {
-			detail.SetText(fmt.Sprintf("%s · %s\nЗакрытие окна выключает подключение.", s.Platform, appVersion))
-			upgrade.Hide()
+		versionState.SetText(fmt.Sprintf("Приложение  %s     ·     Служба  %s     ·     %s", appVersion, installedVersionText, s.Platform))
+		if !s.Installed {
+			versionState.SetText("Версия " + appVersion + "     ·     Служба ещё не установлена")
 		}
-		if s.NeedsUpdate && !busy {
+		reopen := olderWindow || handoff
+		upgrade.Hide()
+		if reopen {
+			reopenButton.Show()
+			installUpdate.Hide()
+			updateNote.SetText("Установлена версия " + installedVersionText + ". Перейдите в новое окно для управления службой.")
+			detail.SetText("Версия службы изменилась. Перейдите в установленное приложение.")
+			upgrade.SetText("Открыть установленную версию")
+			upgrade.Show()
+		} else if s.NeedsUpdate {
+			detail.SetText("Установлена версия " + installedVersionText + ". Обновите службу до " + appVersion + ", чтобы применить новые правила.")
+			if s.Active {
+				upgrade.SetText("Обновить службу")
+				upgrade.Show()
+			}
+		} else if !s.Installed {
+			detail.SetText("Установите службу, чтобы применить настройки. Для первого запуска уже выбраны YouTube, Discord и Telegram.")
+		} else if s.Active {
+			detail.SetText("Закрытие окна остановит службу и вернёт прежний DNS.")
+		} else {
+			detail.SetText("Нажмите «Включить», чтобы запустить выбранные сервисы.")
+		}
+		if !busy {
+			reopenButton.Enable()
 			upgrade.Enable()
 		} else {
 			upgrade.Disable()
+			reopenButton.Disable()
 		}
+		dnsInfo := "системный"
+		if s.DNSActive {
+			dnsInfo = "защищённый"
+		} else if s.DNSEnabled {
+			dnsInfo = "сохранён"
+		}
+		overview.SetText(fmt.Sprintf("%s    ·    Сервисов %d    ·    Свои домены %d    ·    DNS %s", modeNames[s.Mode], len(s.Services), len(s.CustomDomains), dnsInfo))
 		if s.TelegramReady {
 			telegramState.SetText("Прокси запущен. Подключите его в Telegram.")
 		} else if s.Active && hasService(s.Services, "telegram") {
@@ -253,33 +356,52 @@ func runDesktop() {
 			dnsState.SetText("Системный DNS не изменён")
 		}
 		if loadFields {
-			mode.SetSelected(modeNames[s.Mode])
-			profile.SetSelected(profileNames[s.YoutubeProfile])
-			telegramRoute.SetSelected(telegramRouteNames[s.TelegramRoute])
-			for id, check := range serviceChecks {
-				check.SetChecked(hasService(s.Services, id))
+			if firstLoad || prev.Mode != s.Mode {
+				mode.SetSelected(modeNames[s.Mode])
 			}
-			refreshServiceSummary()
-			dnsInput.SetText(s.DNSURL)
-			dnsEnable.SetChecked(s.DNSEnabled)
-			customDomains.SetText(strings.Join(s.CustomDomains, "\n"))
-			excludeDomains.SetText(strings.Join(s.ExcludeDomains, "\n"))
-			autoHostlist.SetChecked(s.AutoHostlist)
-			gameMode.SetChecked(s.GameMode)
-			autoUpdate.SetChecked(s.AutoUpdate)
-			adaptiveEnable.SetChecked(s.AdaptiveEnabled)
-			discordProfile.SetSelected(profileNames[s.Profiles["discord"]])
-			spotifyProfile.SetSelected(profileNames[s.Profiles["spotify"]])
-			if spotifyProfile.Selected == "" {
-				spotifyProfile.SetSelected("Стандарт")
+			if firstLoad || prev.YoutubeProfile != s.YoutubeProfile {
+				profile.SetSelected(profileNames[s.YoutubeProfile])
 			}
-			genericProfile.SetSelected(profileNames[s.Profiles["generic"]])
-			if discordProfile.Selected == "" {
-				discordProfile.SetSelected("Стандарт")
+			if firstLoad || prev.TelegramRoute != s.TelegramRoute {
+				telegramRoute.SetSelected(telegramRouteNames[s.TelegramRoute])
 			}
-			if genericProfile.Selected == "" {
-				genericProfile.SetSelected("Стандарт")
+			if firstLoad || !slices.Equal(prev.Services, s.Services) {
+				for id, check := range serviceChecks {
+					check.SetChecked(hasService(s.Services, id))
+				}
+				refreshServiceSummary()
 			}
+			if firstLoad || prev.DNSURL != s.DNSURL {
+				dnsInput.SetText(s.DNSURL)
+			}
+			if firstLoad || !slices.Equal(prev.CustomDomains, s.CustomDomains) {
+				customDomains.SetText(strings.Join(s.CustomDomains, "\n"))
+			}
+			if firstLoad || !slices.Equal(prev.ExcludeDomains, s.ExcludeDomains) {
+				excludeDomains.SetText(strings.Join(s.ExcludeDomains, "\n"))
+			}
+			if firstLoad || prev.AutoHostlist != s.AutoHostlist {
+				autoHostlist.SetChecked(s.AutoHostlist)
+			}
+			if firstLoad || prev.GameMode != s.GameMode {
+				gameMode.SetChecked(s.GameMode)
+			}
+			if firstLoad || prev.AutoUpdate != s.AutoUpdate {
+				autoUpdate.SetChecked(s.AutoUpdate)
+			}
+			if firstLoad || prev.AdaptiveEnabled != s.AdaptiveEnabled {
+				adaptiveEnable.SetChecked(s.AdaptiveEnabled)
+			}
+			for key, sel := range map[string]*widget.Select{"discord": discordProfile, "spotify": spotifyProfile, "generic": genericProfile} {
+				if firstLoad || prev.Profiles[key] != s.Profiles[key] {
+					name := profileNames[s.Profiles[key]]
+					if name == "" {
+						name = "Стандарт"
+					}
+					sel.SetSelected(name)
+				}
+			}
+			firstLoad = false
 		}
 		if !s.AdaptiveEnabled {
 			adaptiveState.SetText("Автоподбор выключен")
@@ -290,44 +412,55 @@ func runDesktop() {
 		} else {
 			adaptiveState.SetText(adaptiveSnapshot().Message)
 		}
-		if busy {
-			warpConnect.Disable()
-			warpDisconnect.Disable()
-		} else {
-			warpConnect.Enable()
-			if fullWarp.owned() {
-				warpDisconnect.Enable()
+		allowed := s.Installed && !s.NeedsUpdate && !busy && !reopen
+		setEnabled := func(b fyne.Disableable, ok bool) {
+			if ok {
+				b.Enable()
 			} else {
-				warpDisconnect.Disable()
+				b.Disable()
 			}
 		}
-		if busy {
-			primary.Disable()
+		warpState.SetText(warpViewState.Text)
+		if warpViewState.Installed {
+			warpDownload.Hide()
 		} else {
-			primary.Enable()
+			warpDownload.Show()
 		}
-		if s.Installed && !busy {
-			remove.Enable()
-			applyMode.Enable()
-			applyProfile.Enable()
-			applyServices.Enable()
-			applyDNS.Enable()
-			applyTelegramRoute.Enable()
-			repair.Enable()
-			saveSettings.Enable()
-			applyDiscord.Enable()
-			checkUpdates.Enable()
+		setEnabled(warpConnect, warpViewState.Ready && !busy && !reopen)
+		setEnabled(warpDisconnect, !busy && fullWarp.owned())
+		setEnabled(warpChoice, !busy && !fullWarp.owned())
+		if hasService(s.Services, "warp") && s.Active {
+			prepareWarp.Hide()
 		} else {
-			remove.Disable()
-			applyMode.Disable()
-			applyProfile.Disable()
-			applyServices.Disable()
-			applyDNS.Disable()
-			applyTelegramRoute.Disable()
-			repair.Disable()
-			saveSettings.Disable()
-			applyDiscord.Disable()
-			checkUpdates.Disable()
+			prepareWarp.Show()
+		}
+		setEnabled(prepareWarp, allowed)
+		setEnabled(primary, !busy && !reopen)
+		setEnabled(refresh, !busy)
+		setEnabled(remove, !busy && s.Installed && !reopen)
+		setEnabled(checkUpdates, !busy && !reopen)
+		setEnabled(installUpdate, !busy && s.Installed && !reopen)
+		setEnabled(checkConnection, !busy)
+		setEnabled(checkAll, !busy)
+		for id, b := range serviceTune {
+			setEnabled(b, allowed && s.Active && hasService(s.Services, id))
+		}
+		setEnabled(testDNS, !busy)
+		setEnabled(pasteDNS, !busy)
+		setEnabled(resetDNS, allowed && s.DNSEnabled)
+		for _, b := range []*widget.Button{saveDomains, applyMode, applyProfile, applyServices, applyDNS, applyTelegramRoute, repair, saveSettings, applyDiscord, saveUpdates} {
+			setEnabled(b, allowed)
+		}
+		if s.Installed && !s.Active {
+			applyDNS.SetText("Сохранить до запуска")
+		} else {
+			applyDNS.SetText("Применить DNS")
+		}
+		if s.DNSEnabled && !s.Active {
+			dnsState.SetText("DNS сохранён. Он включится при запуске службы.")
+		}
+		if !s.Installed {
+			dnsState.SetText("Проверка доступна сразу. Для применения установите службу в разделе «Подключение».")
 		}
 		if s.TelegramReady && !busy {
 			telegramOpen.Enable()
@@ -374,12 +507,12 @@ func runDesktop() {
 		} else {
 			autoDiscord.Disable()
 		}
-		if s.RollbackAvailable && !busy {
+		if s.RollbackAvailable && !busy && !reopen {
 			rollback.Show()
 			rollback.Enable()
 		} else {
 			rollback.Disable()
-			if !s.RollbackAvailable {
+			if !s.RollbackAvailable || reopen {
 				rollback.Hide()
 			}
 		}
@@ -389,37 +522,34 @@ func runDesktop() {
 		if !hasService(s.Services, "telegram") {
 			applyTelegramRoute.Disable()
 		}
-		if s.NeedsUpdate {
-			applyMode.Disable()
-			applyProfile.Disable()
+		if !allowed {
 			autoYouTube.Disable()
 			autoSpotify.Disable()
 			autoDiscord.Disable()
-			applyServices.Disable()
-			applyDNS.Disable()
-			applyTelegramRoute.Disable()
-			repair.Disable()
-			saveSettings.Disable()
-			applyDiscord.Disable()
 		}
 		if !hasService(s.Services, "discord") {
 			applyDiscord.Disable()
 		}
-		if s.DNSSupported {
-			dnsInput.Enable()
-			dnsEnable.Enable()
-		} else {
-			dnsInput.Disable()
-			dnsEnable.Disable()
+		setEnabled(dnsInput, !busy)
+		if !s.DNSSupported && s.Installed {
 			applyDNS.Disable()
 			dnsState.SetText("Системный DNS недоступен в этой конфигурации")
 		}
+		if busy {
+			activity.Show()
+			activity.Start()
+		} else {
+			activity.Stop()
+			activity.Hide()
+		}
+
 	}
 	act := func(work func() error) {
-		if busy || !operationMu.TryLock() {
+		if !live || busy || !operationMu.TryLock() {
 			return
 		}
 		busy = true
+		feedback.SetText("Выполняется…")
 		updateView(status, false)
 		go func() {
 			err := work()
@@ -427,6 +557,15 @@ func runDesktop() {
 			fyne.Do(func() {
 				operationMu.Unlock()
 				busy = false
+				if installing && err == nil {
+					handoff = true
+				}
+				installing = false
+				if err == nil {
+					feedback.SetText("Готово  ·  " + time.Now().Format("15:04"))
+				} else {
+					feedback.SetText("")
+				}
 				updateView(latest, err == nil)
 				if err != nil {
 					dialog.ShowError(err, w)
@@ -438,15 +577,15 @@ func runDesktop() {
 		active, installed, needsUpdate, selectedMode := status.Active, status.Installed, status.NeedsUpdate, modeIDs[mode.Selected]
 		act(func() error {
 			if active {
-				return platformStop()
+				return errors.Join(fullWarp.disconnect(), platformStop())
 			}
 			if err := ensureLease(); err != nil {
 				return err
 			}
 			if !installed || needsUpdate {
-				return platformInstall(selectedMode)
+				return fullWarp.withPausedTunnel(func() error { return platformInstall(selectedMode) })
 			}
-			return platformStart()
+			return fullWarp.withPausedTunnel(platformStart)
 		})
 	}
 	monitor := newAdaptiveMonitor(desktopTuneEnvironment(), func(work func() error) bool {
@@ -469,14 +608,27 @@ func runDesktop() {
 		})
 		return true
 	})
-	go monitor.run(monitorCtx)
+	if live {
+		go monitor.run(monitorCtx)
+	}
 	upgrade.OnTapped = func() {
+		if handoff || newerVersion(status.InstalledVersion, appVersion) {
+			clearLease()
+			if err := openInstalled(); err != nil {
+				_ = ensureLease()
+				dialog.ShowError(err, w)
+				return
+			}
+			stopMonitor()
+			a.Quit()
+			return
+		}
 		selectedMode := modeIDs[mode.Selected]
 		act(func() error {
 			if err := ensureLease(); err != nil {
 				return err
 			}
-			return platformInstall(selectedMode)
+			return fullWarp.withPausedTunnel(func() error { return platformInstall(selectedMode) })
 		})
 	}
 	remove.OnTapped = func() {
@@ -507,18 +659,77 @@ func runDesktop() {
 			}
 		}, w)
 	}
+	prepare := func() error {
+		cfg := loadConfig(platformConfigPath())
+		if !hasService(cfg.Services, "warp") {
+			cfg.Services = normalizeServices(append(cfg.Services, "warp"))
+			if err := platformApplyConfig(cfg); err != nil {
+				return err
+			}
+		}
+		if !platformStatus().Active {
+			if err := ensureLease(); err != nil {
+				return err
+			}
+			return fullWarp.withPausedTunnel(platformStart)
+		}
+		return nil
+	}
+	prepareWarp.OnTapped = func() { act(prepare) }
 	warpConnect.OnTapped = func() {
+		protocol := warpProtocol(warpChoice.Selected)
+		canPrepare := status.Installed && !status.NeedsUpdate
 		act(func() error {
 			if youtubeWarpOwned() {
 				if err := stopYouTubeWarp(); err != nil {
 					return err
 				}
 			}
-			return fullWarp.connect()
+			if canPrepare {
+				if err := prepare(); err != nil {
+					return err
+				}
+			}
+			return fullWarp.connectWith(protocol)
 		})
 	}
 	warpDisconnect.OnTapped = func() { act(fullWarp.disconnect) }
-	refresh.OnTapped = func() { updateView(platformStatus(), false) }
+	refresh.OnTapped = func() { act(func() error { return nil }) }
+	for id, button := range serviceTune {
+		button.OnTapped = func() {
+			act(func() error {
+				ctx, cancel := context.WithTimeout(monitorCtx, 90*time.Second)
+				defer cancel()
+				chosen, err := tuneService(ctx, id, desktopTuneEnvironment(), 0)
+				fyne.Do(func() {
+					if err == nil {
+						siteLabels[id].Importance = widget.SuccessImportance
+						siteLabels[id].SetText("Профиль · " + profileNames[chosen])
+					}
+				})
+				return err
+			})
+		}
+	}
+	checkAll.OnTapped = func() {
+		act(func() error {
+			fyne.Do(func() { catalogueState.SetText("Проверяем публичные адреса…") })
+			results := checkCatalogue(monitorCtx, serviceCatalog, func(r siteResult) {
+				fyne.Do(func() {
+					l := siteLabels[r.Service.ID]
+					l.Importance = widget.WarningImportance
+					if r.available() {
+						l.Importance = widget.SuccessImportance
+					}
+					l.SetText(r.summary())
+				})
+			})
+			fyne.Do(func() {
+				catalogueState.SetText(catalogueSummary(results) + "\nОтвет сайта не подтверждает работу звонков, игр или видео.")
+			})
+			return nil
+		})
+	}
 	applyMode.OnTapped = func() { selected := modeIDs[mode.Selected]; act(func() error { return platformSetMode(selected) }) }
 	applyProfile.OnTapped = func() {
 		selected := profileIDs[profile.Selected]
@@ -536,21 +747,42 @@ func runDesktop() {
 				selected = append(selected, service.ID)
 			}
 		}
-		if len(selected) == 0 {
-			dialog.ShowInformation("Сервисы", "Выберите хотя бы один сервис", w)
+		if len(selected) == 0 && len(status.CustomDomains) == 0 {
+			dialog.ShowInformation("Сервисы", "Выберите сервис или сначала сохраните свой домен.", w)
 			return
 		}
 		act(func() error { return platformSetServices(selected) })
 	}
-	saveSettings.OnTapped = func() {
-		custom, excluded := strings.Fields(customDomains.Text), strings.Fields(excludeDomains.Text)
-		if len(custom) > 100 || len(excluded) > 100 || len(normalizeDomains(custom)) != len(custom) || len(normalizeDomains(excluded)) != len(excluded) {
-			dialog.ShowInformation("Домены", "Укажите до 100 разных доменов без https:// и путей", w)
+	saveDomains.OnTapped = func() {
+		custom, excluded, err := parseDomainLists(customDomains.Text, excludeDomains.Text)
+		if err != nil {
+			dialog.ShowError(err, w)
 			return
 		}
+		act(func() error {
+			cfg := loadConfig(platformConfigPath())
+			cfg.CustomDomains, cfg.ExcludeDomains = custom, excluded
+			if err := platformApplyConfig(cfg); err != nil {
+				return err
+			}
+			fyne.Do(func() {
+				customDomains.SetText(strings.Join(custom, "\n"))
+				excludeDomains.SetText(strings.Join(excluded, "\n"))
+			})
+			return nil
+		})
+	}
+	saveUpdates.OnTapped = func() {
+		auto := autoUpdate.Checked
+		act(func() error {
+			cfg := loadConfig(platformConfigPath())
+			cfg.AutoUpdate = auto
+			return saveConfigValue(platformConfigPath(), cfg)
+		})
+	}
+	saveSettings.OnTapped = func() {
 		cfg := loadConfig(platformConfigPath())
-		cfg.CustomDomains, cfg.ExcludeDomains = custom, excluded
-		cfg.AutoHostlist, cfg.GameMode, cfg.AutoUpdate = autoHostlist.Checked, gameMode.Checked, autoUpdate.Checked
+		cfg.AutoHostlist, cfg.GameMode = autoHostlist.Checked, gameMode.Checked
 		cfg.AdaptiveEnabled = adaptiveEnable.Checked
 		if cfg.Profiles == nil {
 			cfg.Profiles = make(map[string]string)
@@ -572,10 +804,26 @@ func runDesktop() {
 			return platformApplyConfig(withServiceProfile(cfg, "discord", selected))
 		})
 	}
-	applyDNS.OnTapped = func() {
-		endpoint, enabled := strings.TrimSpace(dnsInput.Text), dnsEnable.Checked
-		act(func() error { return platformSetDNS(endpoint, enabled) })
+	pasteDNS.OnTapped = func() { dnsInput.SetText(strings.TrimSpace(w.Clipboard().Content())) }
+	testDNS.OnTapped = func() {
+		raw := dnsInput.Text
+		act(func() error {
+			elapsed, err := probeDNS(raw)
+			fyne.Do(func() {
+				if err != nil {
+					dnsResult.Importance = widget.DangerImportance
+					dnsResult.SetText(err.Error())
+				} else {
+					dnsResult.Importance = widget.SuccessImportance
+					dnsResult.SetText(fmt.Sprintf("Сервер ответил за %d мс. Системные настройки сохранены без изменений.", elapsed.Milliseconds()))
+				}
+				dnsResult.Show()
+			})
+			return err
+		})
 	}
+	applyDNS.OnTapped = func() { raw := dnsInput.Text; act(func() error { return platformSetDNS(raw, true) }) }
+	resetDNS.OnTapped = func() { saved := status.DNSURL; act(func() error { return platformSetDNS(saved, false) }) }
 	applyTelegramRoute.OnTapped = func() {
 		selected := telegramRouteIDs[telegramRoute.Selected]
 		act(func() error { return platformSetTelegramRoute(selected) })
@@ -609,6 +857,7 @@ func runDesktop() {
 				}
 				human := fmt.Sprintf("Служба: %s\nПроцессы движка: %d\nYouTube: %s\nВидеосервер Googlevideo напрямую: %s\nTelegram-прокси: %s\nНедавние ошибки медиа Telegram: %d\nСистемный DNS: %s\nДругие фильтры: %s\nVPN: %s",
 					yesNo(result.Active), result.EngineProcesses, endpoint("youtube"), endpoint("video_server"), yesNo(result.TelegramReady), result.TelegramMediaErrors, yesNo(result.DNSActive), strings.Join(result.Conflicts, ", "), strings.Join(result.VPNInterfaces, ", "))
+				human += "\nWARP: " + result.Warp + "\nСвои домены: " + fmt.Sprint(result.DomainCount) + " · исключения: " + fmt.Sprint(result.ExcludeCount)
 				human += "\nDiscord: " + endpoint("discord_gateway") + "\nМедиа Discord: " + endpoint("discord_media") + "\nSpotify: " + endpoint("spotify_resolver") + "\nАудиосервер Spotify: " + endpoint("spotify_media")
 				if result.YouTubeWarpConnected {
 					human += "\nВидеосервер через WARP: " + endpoint("video_server_via_warp")
@@ -629,84 +878,176 @@ func runDesktop() {
 		w.Clipboard().SetContent(reportJSON)
 		dialog.ShowInformation("Проверка", "Отчёт скопирован", w)
 	}
-	repair.OnTapped = func() { act(platformRepair) }
+	repair.OnTapped = func() {
+		act(func() error {
+			if err := ensureLease(); err != nil {
+				return err
+			}
+			return fullWarp.withPausedTunnel(platformRepair)
+		})
+	}
 	checkUpdates.OnTapped = func() {
 		act(func() error {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 16*time.Second)
 			defer cancel()
 			info, err := checkUpdate(ctx)
 			fyne.Do(func() {
-				if err == nil && info.Available {
+				installUpdate.Hide()
+				if err != nil {
+					updateNote.SetText("Нет ответа от GitHub. Проверьте соединение и повторите попытку.")
+				} else if info.Available {
+					updateNote.SetText("Доступна версия " + info.Version + ". При установке соединение может ненадолго прерваться.")
 					installUpdate.Show()
-					dialog.ShowInformation("Обновление", "Доступна версия "+info.Version, w)
-				} else if err == nil {
-					installUpdate.Hide()
-					dialog.ShowInformation("Обновление", "Установлена актуальная версия", w)
+				} else {
+					updateNote.SetText("Последний стабильный релиз " + info.Version + ". Для этой версии обновлений нет.")
 				}
 			})
 			return err
 		})
 	}
-	installUpdate.OnTapped = func() {
+	runInstall := func(rollback bool) {
 		act(func() error {
+			fyne.DoAndWait(func() { installing = true })
+			if rollback {
+				return fullWarp.withPausedTunnel(rollbackUpdate)
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 			defer cancel()
-			path, err := stageUpdate(ctx)
-			if err != nil {
-				return err
-			}
-			return launchInstaller(path)
+			return installLatest(ctx)
 		})
 	}
-	rollback.OnTapped = func() { act(rollbackUpdate) }
+	installUpdate.OnTapped = func() { runInstall(false) }
+	rollback.OnTapped = func() {
+		dialog.ShowConfirm("Вернуть предыдущую версию?", "Служба перезапустится с сохранёнными настройками.", func(ok bool) {
+			if ok {
+				runInstall(true)
+			}
+		}, w)
+	}
 
+	primary.SetIcon(theme.MediaPlayIcon())
+	remove.Importance = widget.DangerImportance
+	saveSettings.Importance = widget.HighImportance
+	checkConnection.Importance = widget.HighImportance
+	installUpdate.Importance = widget.HighImportance
+	updateButtons := container.NewHBox(checkUpdates, installUpdate)
+	intro := surface(container.NewVBox(
+		container.NewBorder(nil, nil, container.NewHBox(state, refresh), primary),
+		overview, widget.NewSeparator(), detail, upgrade))
 	connectionTab := container.NewVScroll(container.NewVBox(
-		desktopSection("Подключение", state, detail, container.NewBorder(nil, nil, nil, refresh, primary), upgrade, adaptiveState),
-		desktopSection("YouTube", profile, container.NewGridWithColumns(2, applyProfile, autoYouTube), widget.NewAccordion(widget.NewAccordionItem("Видеомаршрут", container.NewVBox(videoWarpState, videoWarp, stopVideoWarp)))),
-		desktopSection("Discord", discordProfile, container.NewGridWithColumns(2, applyDiscord, autoDiscord)),
-		desktopSection("Telegram", telegramState, container.NewGridWithColumns(2, telegramOpen, telegramCopy), telegramRoute, applyTelegramRoute),
+		intro,
+		container.NewGridWithColumns(2,
+			desktopSection("YouTube", profile, container.NewGridWithColumns(2, applyProfile, autoYouTube)),
+			desktopSection("Discord", discordProfile, container.NewGridWithColumns(2, applyDiscord, autoDiscord))),
+		desktopSection("Telegram", telegramState, container.NewGridWithColumns(2, telegramOpen, telegramCopy),
+			widget.NewAccordion(widget.NewAccordionItem("Маршрут Telegram", container.NewVBox(telegramRoute, applyTelegramRoute)))),
+		desktopSection("Автоподбор профилей", adaptiveState),
 	))
-	servicesTab := container.NewBorder(container.NewVBox(serviceSearch, container.NewHBox(selectDefault, selectAll), serviceSummary), applyServices, nil, nil, container.NewVScroll(serviceList))
+	servicesTab := surface(container.NewBorder(container.NewVBox(container.NewBorder(nil, nil, nil, checkAll, serviceSearch),
+		container.NewBorder(nil, nil, container.NewHBox(selectDefault, selectAll, clearAll), serviceSummary), widget.NewSeparator()),
+		container.NewVBox(widget.NewSeparator(), applyServices), nil, nil, container.NewVScroll(container.NewVBox(catalogueState, serviceList))))
+	domainsTab := container.NewVScroll(container.NewVBox(
+		desktopSection("Свои домены", caption("Вставьте адреса сайтов или ссылки. Путь и повторы уберутся автоматически. Поддомены входят в правило."), customDomains),
+		desktopSection("Исключения", caption("Эти сайты будут открываться напрямую. Можно исключить отдельный поддомен."), excludeDomains),
+		surface(container.NewBorder(nil, nil, nil, saveDomains, domainCounts))))
 	settingsTab := container.NewVScroll(container.NewVBox(
-		desktopSection("Свои домены", customDomains),
-		desktopSection("Исключения", excludeDomains),
-		desktopSection("Режим", mode, applyMode),
-		desktopSection("Профили", widget.NewLabel("Spotify"), spotifyProfile, autoSpotify, widget.NewLabel("Остальные сервисы"), genericProfile),
-		adaptiveEnable, widget.NewLabel("Подбор может кратко прервать соединения. WARP включается вручную."), autoHostlist, gameMode, autoUpdate, saveSettings, widget.NewSeparator(), remove,
+		desktopSection("Режим работы", caption("Начните со сбалансированного. Если другие сайты работают нестабильно, попробуйте совместимый."), container.NewBorder(nil, nil, nil, applyMode, mode)),
+		desktopSection("Профили сервисов", widget.NewLabel("Spotify"), container.NewBorder(nil, nil, nil, autoSpotify, spotifyProfile), widget.NewLabel("Другие сервисы и свои домены"), genericProfile),
+		desktopSection("Автоматизация", adaptiveEnable, caption("Во время подбора связь может ненадолго прерваться."), autoHostlist, gameMode, saveSettings),
+		desktopSection("Удаление", caption("Служба остановится, прежний DNS восстановится, настройки программы будут удалены."), container.NewHBox(remove))))
+	dnsTab := container.NewVScroll(container.NewVBox(
+		desktopSection("Системный DNS", dnsState, widget.NewSeparator(),
+			caption("Скопируйте персональную ссылку DoH или имя DoT из кабинета PrivetDNS. Можно использовать свой сервер."),
+			container.NewBorder(nil, nil, nil, pasteDNS, dnsInput), dnsResult,
+			container.NewBorder(nil, nil, container.NewHBox(testDNS, applyDNS), resetDNS)),
+		desktopSection("Как работают запросы", caption("С личным адресом PrivetDNS через защищённый DNS идут поддерживаемые сайты и ваши домены. Для остальных используется DNS сети. Исключения имеют приоритет."),
+			caption("Перед применением программа проверит сервер. Если туннель WARP запущен здесь, он ненадолго отключится и подключится снова.")),
 	))
-	dnsTab := container.NewVScroll(container.NewVBox(widget.NewCard("Свой DNS", "DoH или DoT", container.NewVBox(
-		widget.NewLabel("Вставьте DoH-ссылку или имя DoT из кабинета PrivetDNS. Резервный DoH на 8443 поддерживается."), dnsInput, dnsEnable, dnsState, applyDNS,
-	))))
-	checkTab := container.NewBorder(container.NewVBox(checkConnection, copyReport, repair, checkUpdates, installUpdate, rollback), nil, nil, nil, container.NewVScroll(report))
-	tabs := container.NewAppTabs(
-		container.NewTabItemWithIcon("Подключение", theme.HomeIcon(), connectionTab),
-		container.NewTabItemWithIcon("Сервисы", theme.ListIcon(), servicesTab),
-		container.NewTabItemWithIcon("Настройки", theme.SettingsIcon(), settingsTab),
-		container.NewTabItemWithIcon("DNS", theme.ComputerIcon(), dnsTab),
-		container.NewTabItem("WARP", container.NewVScroll(desktopSection("Cloudflare WARP", widget.NewLabel("WARP работает вместе с PrivetZapret и сохраняет системный DNS."), warpState, container.NewGridWithColumns(2, warpConnect, warpDisconnect), warpDownload))),
-		container.NewTabItemWithIcon("Проверка", theme.SearchIcon(), checkTab),
-	)
-	w.SetContent(container.NewBorder(desktopHeader(), nil, nil, nil, container.NewPadded(tabs)))
+	warpTab := container.NewVBox(
+		desktopSection("Cloudflare WARP", warpState, widget.NewSeparator(),
+			caption("Туннель направляет трафик устройства через Cloudflare. DNS остаётся системным, включая выбранный здесь PrivetDNS."),
+			container.NewBorder(nil, nil, widget.NewLabel("Протокол"), nil, warpChoice),
+			container.NewGridWithColumns(2, warpConnect, warpDisconnect)),
+		desktopSection("Первый запуск", caption("Подготовка добавит служебные домены Cloudflare и запустит PrivetZapret. Затем установите WARP и завершите регистрацию в официальном клиенте."),
+			container.NewHBox(prepareWarp, warpDownload),
+			caption("При подключении подготовка выполняется автоматически, если служба установлена. Если сеть не пропускает один протокол, попробуйте другой.")))
+	if runtime.GOOS == "linux" {
+		warpTab.Add(desktopSection("Только YouTube", videoWarpState, container.NewHBox(videoWarp, stopVideoWarp)))
+	}
+	checkTab := container.NewVScroll(container.NewVBox(
+		desktopSection("Проверка соединения", container.NewHBox(checkConnection, copyReport), report),
+		desktopSection("Восстановление", caption("Перезапускает службу и применяет сохранённые настройки."), container.NewHBox(repair))))
+	updatesTab := container.NewVScroll(container.NewVBox(
+		desktopSection("Версия программы", versionState, updateNote, updateButtons, reopenButton),
+		desktopSection("Автообновление", autoUpdate, caption("При открытом окне программа проверяет стабильные релизы и устанавливает новые версии. Во время установки связь может прерваться."), container.NewHBox(saveUpdates)),
+		rollback))
+	w.SetContent(desktopShell(w, feedback, activity,
+		desktopPage{"Подключение", theme.HomeIcon(), connectionTab},
+		desktopPage{"Сервисы", theme.ListIcon(), servicesTab},
+		desktopPage{"Домены", theme.DocumentIcon(), domainsTab},
+		desktopPage{"DNS", theme.StorageIcon(), dnsTab},
+		desktopPage{"WARP", theme.RadioButtonCheckedIcon(), container.NewVScroll(warpTab)},
+		desktopPage{"Диагностика", theme.SearchIcon(), checkTab},
+		desktopPage{"Обновления", theme.DownloadIcon(), updatesTab},
+		desktopPage{"Настройки", theme.SettingsIcon(), settingsTab},
+	))
 	renderServiceList("")
+	domainChanged("")
 	updateView(status, true)
+	if !live {
+		stopMonitor()
+		return w
+	}
 	refreshDone := make(chan struct{})
+	var once sync.Once
+	shutdown := func() { once.Do(func() { close(refreshDone); stopMonitor(); clearLease() }) }
+	w.SetOnClosed(shutdown)
+	closing := false
 	go func() {
-		ticker := time.NewTicker(3 * time.Second)
+		ticker := time.NewTicker(4 * time.Second)
 		defer ticker.Stop()
+		auto := time.NewTimer(2 * time.Minute)
+		defer auto.Stop()
 		for {
 			select {
 			case <-refreshDone:
 				return
+			default:
+			}
+			warp := currentWarpView()
+			latest := platformStatus()
+			fyne.Do(func() {
+				if !busy && !closing {
+					warpViewState = warp
+					updateView(latest, false)
+				}
+			})
+			select {
+			case <-refreshDone:
+				return
 			case <-ticker.C:
-				latest := platformStatus()
-				warpText := fullWarpStatus()
-				fyne.Do(func() { updateView(latest, false); warpState.SetText(warpText) })
+			case <-auto.C:
+				auto.Reset(12 * time.Hour)
+				if !loadConfig(platformConfigPath()).AutoUpdate {
+					continue
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 16*time.Second)
+				info, err := checkUpdate(ctx)
+				cancel()
+				fyne.Do(func() {
+					if err != nil {
+						updateNote.SetText("Не удалось проверить обновления автоматически. Доступна ручная проверка.")
+						return
+					}
+					if info.Available && status.AutoUpdate && status.Installed && !status.NeedsUpdate && !busy && !closing && !handoff {
+						runInstall(false)
+					}
+				})
 			}
 		}
 	}()
-	closing := false
 	w.SetCloseIntercept(func() {
-		if closing {
+		if closing || busy {
 			return
 		}
 		closing = true
@@ -718,8 +1059,8 @@ func runDesktop() {
 			defer operationMu.Unlock()
 			var err error
 			err = fullWarp.disconnect()
-			if err == nil && needsStop {
-				err = platformStop()
+			if needsStop {
+				err = errors.Join(err, platformStop())
 			}
 			fyne.Do(func() {
 				if err != nil {
@@ -735,7 +1076,5 @@ func runDesktop() {
 			})
 		}()
 	})
-	w.ShowAndRun()
-	close(refreshDone)
-	clearLease()
+	return w
 }

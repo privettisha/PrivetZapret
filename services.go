@@ -21,6 +21,7 @@ type ServiceDefinition struct {
 // be handled locally. Services that require a foreign account or a different
 // country IP are not included: selecting a switch must have a useful effect.
 var serviceCatalog = []ServiceDefinition{
+	{ID: "warp", Name: "Cloudflare WARP", Category: "Основные", Description: "Регистрация и служебные запросы клиента", Domains: []string{"cloudflareclient.com", "api.devices.cloudflare.com", "one.one.one.one"}},
 	{ID: "youtube", Name: "YouTube", Category: "Основные", Description: "Видео, превью и трансляции", Default: true, Domains: []string{
 		"youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "youtubei.googleapis.com",
 		"youtube.googleapis.com", "youtube-nocookie.com", "ggpht.com", "withyoutube.com",

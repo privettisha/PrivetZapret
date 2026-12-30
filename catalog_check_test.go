@@ -1,0 +1,102 @@
+package main
+
+import (
+	"context"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Run the actual command line compiled for each OS, in a temporary directory.
+// --dry-run only parses the profile and Lua, with no traffic interception.
+func TestEngineMatrix(t *testing.T) {
+	dir := t.TempDir()
+	if err := extractCommon(dir); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, s := range serviceCatalog {
+		if seen[s.ID] || len(s.Domains) == 0 {
+			t.Fatal("invalid catalogue entry", s.ID)
+		}
+		seen[s.ID] = true
+		u, err := url.Parse(catalogueURL(s))
+		if err != nil || u.Scheme != "https" || domainName(u.Hostname()) == "" {
+			t.Fatal("invalid probe", s.ID)
+		}
+		profiles := []string{"standard", "split", "alternative", "tcp"}
+		if s.ID == "youtube" {
+			profiles = append(profiles, "ws", "ws-split")
+		}
+		if s.ID == "telegram" {
+			profiles = profiles[:1]
+		}
+		for _, profile := range profiles {
+			cfg := withServiceProfile(Config{Services: []string{s.ID}, Mode: "balanced", AutoHostlist: true, GameMode: true, ExcludeDomains: []string{"skip.example.org"}}, s.ID, profile)
+			t.Run(s.ID+"/"+profile, func(t *testing.T) {
+				if err := writeSelectedHostlistsConfig(dir, cfg); err != nil {
+					t.Fatal(err)
+				}
+				data, err := os.ReadFile(filepath.Join(dir, "selected-"+s.ID+".txt"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, host := range s.Domains {
+					if domainName(host) != host || !strings.Contains("\n"+string(data), "\n"+host+"\n") {
+						t.Fatal("missing or invalid domain", host)
+					}
+				}
+				runEngineDry(t, dir, cfg)
+			})
+		}
+	}
+	for _, cfg := range []Config{
+		{Services: []string{}, CustomDomains: []string{"only.example.org"}},
+		{Services: []string{"youtube", "warp", "discord"}, CustomDomains: []string{"sample.example.org"}, Profiles: map[string]string{"custom": "split", "warp": "alternative"}},
+		{Services: []string{"youtube", "cod", "fortnite"}, GameMode: true},
+	} {
+		if err := writeSelectedHostlistsConfig(dir, cfg); err != nil {
+			t.Fatal(err)
+		}
+		runEngineDry(t, dir, cfg)
+	}
+}
+
+func runEngineDry(t *testing.T, dir string, cfg Config) {
+	t.Helper()
+	launch := platformEngineLaunch(dir, cfg)
+	engine := filepath.Join("payload", runtime.GOOS)
+	if runtime.GOOS == "windows" && useProvenEngine(cfg) {
+		engine = filepath.Join(engine, "classic")
+	}
+	engine, err := filepath.Abs(filepath.Join(engine, filepath.Base(launch.Path)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, engine, append([]string{"--dry-run"}, launch.Args...)...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %.600s", err, out)
+	}
+}
+
+func TestPublicCatalogueOnline(t *testing.T) {
+	if os.Getenv("PRIVETZAPRET_CHECK_CATALOG") != "1" {
+		t.Skip("requires explicit public network checks")
+	}
+	results := checkCatalogue(context.Background(), serviceCatalog, nil)
+	if len(results) != len(serviceCatalog) {
+		t.Fatal("incomplete")
+	}
+	for _, r := range results {
+		t.Log(r.Service.Name, r.summary())
+	}
+	t.Log(catalogueSummary(results))
+}

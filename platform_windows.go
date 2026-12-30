@@ -3,7 +3,6 @@
 package main
 
 import (
-	"context"
 	"embed"
 	"errors"
 	"fmt"
@@ -30,7 +29,7 @@ var windowsClassicFiles = []string{"winws.exe", "WinDivert.dll", "WinDivert64.sy
 // Keep engine assets in a versioned directory. An already loaded WinDivert
 // driver may legitimately lock an older .sys file after winws has exited.
 // A new release must never depend on overwriting that file in place.
-const windowsEngineRevision = "engine-zapret1-72.9-zapret2-1.0.7-tgws-1.12.0-ws2"
+const windowsEngineRevision = "engine-zapret1-72.13-zapret2-1.0.9-tgws-1.12.0-ws2"
 
 func windowsInstallDir() string {
 	base := os.Getenv("ProgramData")
@@ -51,7 +50,7 @@ func platformInstalledBinary() string { return filepath.Join(windowsInstallDir()
 func platformHandleSpecialMode() bool {
 	if len(os.Args) > 1 && os.Args[1] == "--silent-install" {
 		time.Sleep(2 * time.Second)
-		if err := platformInstall(loadConfig(windowsConfigPath()).Mode); err != nil {
+		if err := installRuntime(loadConfig(windowsConfigPath()).Mode, len(os.Args) < 3 || os.Args[2] != "--stopped"); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -112,7 +111,13 @@ func platformStatus() Status {
 	return status
 }
 
-func platformInstall(mode string) error {
+func installRuntime(mode string, start bool) error {
+	if err := checkSavedConfig(platformConfigPath()); err != nil {
+		return err
+	}
+	if _, err := windowsPayload.ReadFile("payload/windows/PrivetTgWs.exe"); err != nil {
+		return errors.New("в сборке отсутствует модуль Telegram. Скачайте полный файл из релиза")
+	}
 	status := platformStatus()
 	if status.Installed || status.Active {
 		if err := platformStop(); err != nil {
@@ -165,7 +170,7 @@ func platformInstall(mode string) error {
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(dst, b, 0755); err != nil {
+		if err := replaceProgram(dst, b); err != nil {
 			return err
 		}
 	}
@@ -201,6 +206,9 @@ func platformInstall(mode string) error {
 	}
 	_ = s.SetRecoveryActions([]mgr.RecoveryAction{{Type: mgr.ServiceRestart, Delay: 2 * time.Second}}, 86400)
 	_ = s.SetRecoveryActionsOnNonCrashFailures(true)
+	if !start {
+		return nil
+	}
 	if err := s.Start(); err != nil && !errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) {
 		return fmt.Errorf("запуск службы: %w", err)
 	}
@@ -288,142 +296,16 @@ func setWindowsServiceStartup(s *mgr.Service, startType uint32) error {
 	return s.UpdateConfig(cfg)
 }
 
-func platformSetDNS(rawURL string, enabled bool) error {
-	cfg := loadConfig(windowsConfigPath())
-	if rawURL == "" && !enabled {
-		cfg.DNSURL = ""
-	} else if rawURL != "" {
-		url, err := validateDNSEndpoint(rawURL)
-		if err != nil {
-			return err
-		}
-		cfg.DNSURL = url
+func platformOriginalDNS() ([]string, error) {
+	state, err := readWindowsDNSState()
+	if errors.Is(err, os.ErrNotExist) {
+		state, err = windowsDNSOriginal()
 	}
-	if !enabled && !platformStatus().Active {
-		if err := restoreWindowsDNS(); err != nil {
-			return err
-		}
-	}
-	if enabled {
-		if cfg.DNSURL == "" {
-			return errors.New("вставьте адрес DoH или DoT")
-		}
-		status := platformStatus()
-		if status.NeedsUpdate {
-			return errors.New("сначала обновите PrivetZapret до версии с системным DoH")
-		}
-		if !status.Active {
-			return errors.New("сначала запустите PrivetZapret")
-		}
-		state, err := readWindowsDNSState()
-		if errors.Is(err, os.ErrNotExist) {
-			state, err = windowsDNSOriginal()
-		}
-		if err != nil {
-			return err
-		}
-		proxy, err := newDNSProxy(cfg.DNSURL, state.Original)
-		if err != nil {
-			return err
-		}
-		defer proxy.Close()
-		query := []byte{0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0, 0, 1, 0, 1}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if answer, err := proxy.secure(ctx, query); err != nil {
-			return fmt.Errorf("DNS-сервер не ответил: %w", err)
-		} else if answer[3]&15 == 2 || answer[3]&15 == 5 {
-			return errors.New("DNS-сервер временно не может выполнить запрос; прежние настройки сохранены")
-		}
-	}
-	cfg.DNSEnabled = enabled
-	return platformApplyConfig(cfg)
+	return state.Original, err
 }
-
-func platformSetMode(mode string) error {
-	wasActive := platformStatus().Active
-	if wasActive {
-		if err := platformStop(); err != nil {
-			return err
-		}
-	}
-	if err := saveConfig(windowsConfigPath(), mode); err != nil {
-		return err
-	}
-	if wasActive {
-		return platformStart()
-	}
-	return nil
-}
-
-func platformSetServices(services []string) error {
-	wasActive := platformStatus().Active
-	if wasActive {
-		if err := platformStop(); err != nil {
-			return err
-		}
-	}
-	if err := saveServices(windowsConfigPath(), services); err != nil {
-		return err
-	}
-	if wasActive {
-		return platformStart()
-	}
-	return nil
-}
-
-func platformSetYoutubeProfile(profile string) error {
-	if normalizeYoutubeProfile(profile) != profile {
-		return errors.New("неизвестный профиль YouTube")
-	}
-	previous := loadConfig(windowsConfigPath()).YoutubeProfile
-	wasActive := platformStatus().Active
-	if wasActive {
-		if err := platformStop(); err != nil {
-			return err
-		}
-	}
-	if err := saveYoutubeProfile(windowsConfigPath(), profile); err != nil {
-		if wasActive {
-			_ = platformStart()
-		}
-		return err
-	}
-	if wasActive {
-		if err := platformStart(); err != nil {
-			_ = saveYoutubeProfile(windowsConfigPath(), previous)
-			_ = platformStart()
-			return err
-		}
-	}
-	return nil
-}
+func platformRestoreDNS() error { return restoreWindowsDNS() }
 
 func platformConfigPath() string { return windowsConfigPath() }
-
-func platformApplyConfig(cfg Config) error {
-	previous := loadConfig(windowsConfigPath())
-	wasActive := platformStatus().Active
-	if wasActive {
-		if err := platformStop(); err != nil {
-			return err
-		}
-	}
-	if err := saveConfigValue(windowsConfigPath(), cfg); err != nil {
-		if wasActive {
-			_ = platformStart()
-		}
-		return err
-	}
-	if wasActive {
-		if err := platformStart(); err != nil {
-			_ = saveConfigValue(windowsConfigPath(), previous)
-			_ = platformStart()
-			return err
-		}
-	}
-	return nil
-}
 
 func platformRepair() error {
 	if !platformStatus().Installed {
@@ -564,7 +446,7 @@ func (z *zapretService) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 			return false, 5
 		}
 	}
-	if len(cfg.Services) == 0 {
+	if len(cfg.Services) == 0 && len(cfg.CustomDomains) == 0 {
 		return false, 4
 	}
 	if err := writeSelectedHostlistsConfig(engineDir, cfg); err != nil {
@@ -645,7 +527,7 @@ func (z *zapretService) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 			}
 			return false, 5
 		}
-		proxy, err := newDNSProxy(cfg.DNSURL, state.Original)
+		proxy, err := configuredProxy(cfg, state.Original)
 		if err == nil {
 			err = proxy.listen(state.IPv6Enabled)
 		}
@@ -665,7 +547,7 @@ func (z *zapretService) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 		dnsRuntime = proxy
 	}
 	changes <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
-	go autoUpdateLoop()
+
 	leaseTicker := time.NewTicker(3 * time.Second)
 	defer leaseTicker.Stop()
 	for {

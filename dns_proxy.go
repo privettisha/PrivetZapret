@@ -71,8 +71,17 @@ func validateDoTURL(raw string) (string, error) {
 
 func validateDNSEndpoint(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
-	if len(normalizeDomains([]string{raw})) == 1 {
-		raw = "tls://" + raw
+	if !strings.ContainsAny(raw, "/?#@*") {
+		if host, port, err := net.SplitHostPort(raw); err == nil && (domainName(host) != "" || net.ParseIP(host) != nil) && port != "" {
+			raw = "tls://" + net.JoinHostPort(host, port)
+		} else if domain := domainName(raw); domain != "" && !strings.Contains(raw, ":") {
+			raw = "tls://" + domain
+		} else if ip := net.ParseIP(raw); ip != nil {
+			raw = "tls://" + ip.String()
+			if ip.To4() == nil {
+				raw = "tls://[" + ip.String() + "]"
+			}
+		}
 	}
 	if strings.HasPrefix(raw, "tls://") {
 		return validateDoTURL(raw)
@@ -87,17 +96,18 @@ func validDNSMessage(query, response []byte) bool {
 }
 
 type dnsProxy struct {
-	url      string
-	dotHost  string
-	dotPort  string
-	fallback []string
-	client   *http.Client
-	udp      []net.PacketConn
-	tcp      []net.Listener
-	slots    chan struct{}
-	dotIPs   []string
-	failover *dnsFailover
-	personal bool
+	url              string
+	dotHost          string
+	dotPort          string
+	fallback         []string
+	client           *http.Client
+	udp              []net.PacketConn
+	tcp              []net.Listener
+	slots            chan struct{}
+	dotIPs           []string
+	failover         *dnsFailover
+	personal         bool
+	custom, excluded []string
 }
 
 func newDNSProxy(rawURL string, original []string) (*dnsProxy, error) {
@@ -153,7 +163,7 @@ func newDNSProxy(rawURL string, original []string) (*dnsProxy, error) {
 					}
 				}
 			}
-			return nil, fmt.Errorf("не удалось соединиться с DoH-сервером %s", host)
+			return nil, errors.New("не удалось соединиться с DoH-сервером")
 		},
 	}
 	proxy.client = &http.Client{Transport: transport, Timeout: 4 * time.Second,
@@ -337,7 +347,7 @@ func (p *dnsProxy) resolve(query []byte) []byte {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	if p.personal && !protectedDNSQuery(query) {
+	if !p.useSecureDNS(query) {
 		defer cancel()
 		answer, _ := p.ordinary(ctx, query)
 		if answer == nil {
