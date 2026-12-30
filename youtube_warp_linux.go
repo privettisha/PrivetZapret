@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	userpkg "os/user"
 	"path/filepath"
 	"time"
 
@@ -36,6 +35,7 @@ const youtubeWarpPAC = `function FindProxyForURL(url, host) {
 
 type youtubeWarpState struct {
 	PreviousMode string `json:"previous_mode"`
+	DesktopUID   string `json:"desktop_uid,omitempty"`
 }
 
 func youtubeWarpStatePath() string { return filepath.Join(linuxInstallDir, "youtube-warp-state.json") }
@@ -88,7 +88,11 @@ func startYouTubeWarp() error {
 		if status != "Disconnected" {
 			return fmt.Errorf("WARP пока не готов: %s", status)
 		}
-		state, err := json.Marshal(youtubeWarpState{PreviousMode: mode})
+		account, err := warpDesktopUser()
+		if err != nil {
+			return err
+		}
+		state, err := json.Marshal(youtubeWarpState{PreviousMode: mode, DesktopUID: account.Uid})
 		if err != nil {
 			return err
 		}
@@ -193,16 +197,7 @@ func stopYouTubeWarp() error {
 }
 
 func launchYouTubeWarpBrowser() error {
-	username := os.Getenv("SUDO_USER")
-	if username == "" && os.Getenv("PKEXEC_UID") != "" {
-		if account, err := userpkg.LookupId(os.Getenv("PKEXEC_UID")); err == nil {
-			username = account.Username
-		}
-	}
-	if username == "" || username == "root" {
-		return errors.New("не удалось определить пользователя браузера")
-	}
-	account, err := userpkg.Lookup(username)
+	account, err := warpDesktopUser()
 	if err != nil {
 		return err
 	}
@@ -216,17 +211,13 @@ func launchYouTubeWarpBrowser() error {
 		return errors.New("для видеобраузера нужен Brave, Chrome, Chromium или Edge")
 	}
 	profileDir := filepath.Join(account.HomeDir, ".config", "PrivetZapret-YouTube")
-	args := []string{"-u", username, "env", "HOME=" + account.HomeDir, "USER=" + username, "LOGNAME=" + username}
-	for _, key := range []string{"DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"} {
-		if value := os.Getenv(key); value != "" {
-			args = append(args, key+"="+value)
-		}
-	}
-	args = append(args, browser,
+	cmd := exec.Command(browser,
 		"--user-data-dir="+profileDir,
 		"--proxy-pac-url="+youtubePACURL(), "--disable-background-mode",
 		"--disable-quic", "--no-first-run", "--new-window", "https://www.youtube.com/")
-	cmd := exec.Command("sudo", args...)
+	if err := asWarpDesktopUser(cmd, account); err != nil {
+		return err
+	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}

@@ -608,6 +608,11 @@ func platformOpenBrowser(url string) {
 	_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
 }
 
+func platformPrepareWarpCommand(cmd *exec.Cmd) error {
+	platformQuietCommand(cmd)
+	return nil
+}
+
 func platformQuietCommand(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true} }
 
 func platformEngineLaunch(dataDir string, cfg Config) engineLaunch {

@@ -37,7 +37,9 @@ func runWarpCLI(args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, args...)
-	platformQuietCommand(cmd)
+	if err := platformPrepareWarpCommand(cmd); err != nil {
+		return nil, err
+	}
 	out, err := cmd.Output()
 	if err != nil {
 		if ctx.Err() != nil {
