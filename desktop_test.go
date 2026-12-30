@@ -32,6 +32,13 @@ func TestDesktopSections(t *testing.T) {
 		w.Resize(size)
 		for i, section := range []string{"Подключение", "Сервисы", "Домены", "DNS", "WARP", "Диагностика", "Обновления", "Настройки"} {
 			test.Tap(locate(section))
+			if section == "Подключение" {
+				for _, obj := range test.LaidOutObjects(w.Content()) {
+					if b, ok := obj.(*widget.Button); ok && (b.Text == "Открыть YouTube через WARP" || b.Text == "Открыть окно YouTube") {
+						t.Fatal("keep WARP controls on their own tab")
+					}
+				}
+			}
 			if locate(section).Importance != widget.HighImportance {
 				t.Fatal("wrong selection", section)
 			}

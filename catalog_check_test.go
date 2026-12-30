@@ -114,3 +114,33 @@ func TestPublicCatalogueOnline(t *testing.T) {
 	}
 	t.Log(catalogueSummary(results))
 }
+
+func TestYouTubeStandardWithLearning(t *testing.T) {
+	dir := t.TempDir()
+	if err := extractCommon(dir); err != nil {
+		t.Fatal(err)
+	}
+	cfg := loadConfig(filepath.Join(dir, "new-install.json"))
+	if !cfg.AutoHostlist || !hasService(cfg.Services, "youtube") {
+		t.Fatal("expected installation defaults")
+	}
+	cfg.ExcludeDomains = []string{"skip.example.org"}
+	cfg.AutoHostlist = false
+	base := platformEngineLaunch(dir, cfg)
+	cfg.AutoHostlist = true
+	if !useProvenEngine(cfg) {
+		t.Fatal("domain learning must not change the standard YouTube engine")
+	}
+	if err := writeSelectedHostlistsConfig(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
+	launch := platformEngineLaunch(dir, cfg)
+	if launch.Path != base.Path || !strings.HasPrefix(strings.Join(launch.Args, " "), strings.Join(base.Args, " ")+" --new ") {
+		t.Fatal("automatic discovery replaced or shadowed the standard rules")
+	}
+	learn := strings.Join(launch.Args[len(base.Args):], " ")
+	if strings.Count(learn, "--hostlist-auto=") != 2 || strings.Count(learn, "--hostlist-exclude=") != 2 || !strings.Contains(learn, "--filter-l7=tls") || !strings.Contains(learn, "--filter-l7=quic") {
+		t.Fatalf("incomplete learning fallback: %s", learn)
+	}
+	runEngineDry(t, dir, cfg)
+}

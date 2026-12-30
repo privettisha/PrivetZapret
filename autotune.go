@@ -12,8 +12,9 @@ import (
 var errTuningChanged = errors.New("настройки или подключение изменились; подбор остановлен")
 
 type serviceHealth struct {
-	Healthy bool
-	Failure string
+	HTTP3Only bool
+	Healthy   bool
+	Failure   string
 }
 
 func serviceProbeURLs(service string) []string {
@@ -52,7 +53,11 @@ func probeService(ctx context.Context, cfg Config, service string) serviceHealth
 	client := newProbeClient()
 	defer client.CloseIdleConnections()
 	if service == "youtube" {
-		return youtubeHealth(ctx, client, youtubeWSEnabled(cfg))
+		var fallback mediaProbe
+		if normalizeYoutubeProfile(cfg.YoutubeProfile) != "tcp" {
+			fallback = youtubeHTTP3
+		}
+		return youtubeHealth(youtubeMediaCheck(ctx, client, youtubeWSEnabled(cfg), fallback))
 	}
 	results := make(chan EndpointCheck, len(urls))
 	for _, address := range urls {
@@ -166,10 +171,13 @@ func tuneService(ctx context.Context, service string, env tuneEnvironment, budge
 	if baseline.Healthy {
 		return current, nil
 	}
-	if baseline.Failure == "video-tcp" {
+	// A browser stuck in TCP-only mode can recover on a QUIC-capable
+	// profile even if the cache never completes a TCP handshake.
+	standardOnly := baseline.Failure == "video-tcp" && service == "youtube" && current == "tcp"
+	if baseline.Failure == "video-tcp" && !standardOnly {
 		return current, errVideoRoute
 	}
-	if baseline.Failure != "tls" && baseline.Failure != "video-tls" && baseline.Failure != "tcp" && baseline.Failure != "connect" {
+	if !standardOnly && baseline.Failure != "tls" && baseline.Failure != "video-tls" && baseline.Failure != "tcp" && baseline.Failure != "connect" {
 		return current, errors.New(failureExplanation(baseline.Failure))
 	}
 	var guards []string
@@ -183,7 +191,11 @@ func tuneService(ctx context.Context, service string, env tuneEnvironment, budge
 	attempts := 0
 	validated := 0
 	lastFailure := baseline.Failure
-	for _, profile := range rankedProfiles(env.History, network, service, current, time.Now()) {
+	choices := rankedProfiles(env.History, network, service, current, time.Now())
+	if standardOnly {
+		choices = []string{"standard"}
+	}
+	for _, profile := range choices {
 		if budget > 0 && attempts >= budget {
 			break
 		}

@@ -44,6 +44,9 @@ func (r siteResult) summary() string {
 		}
 		return r.Check.Error
 	}
+	if r.Check.HTTP3Only {
+		return "Видеосервер ответил по HTTP/3"
+	}
 	if r.Service.ID == "youtube" && r.Check.HTTPCode == 204 {
 		return fmt.Sprintf("Видеосервер отвечает  ·  %d мс", r.Check.LatencyMS)
 	}
@@ -66,7 +69,7 @@ func checkCatalogue(ctx context.Context, services []ServiceDefinition, progress 
 			defer wg.Done()
 			var check EndpointCheck
 			if s.ID == "youtube" {
-				check = youtubeMediaCheck(ctx, client, false)
+				check = youtubeMediaCheck(ctx, client, false, youtubeHTTP3)
 			} else {
 				check = checkEndpointContext(ctx, client, catalogueURL(s))
 			}

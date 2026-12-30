@@ -70,8 +70,17 @@ func TestYoutubeProfilesAcceptedByZapret2(t *testing.T) {
 		t.Fatal("TCP fallback must suppress YouTube QUIC")
 	}
 	joined := strings.Join(strategyArgs(dir, "balanced", defaultServices(), "standard"), " ")
-	if !strings.Contains(joined, "--hostlist="+filepath.Join(dir, "selected-youtube-media.txt")+" --payload=quic_initial --lua-desync=drop") {
-		t.Fatal("YouTube media must fall back to TCP separately from the web page")
+	for _, profile := range []string{"standard", "split", "alternative", "ws", "ws-split", "tcp"} {
+		rules := strings.Join(strategyArgs(dir, "balanced", defaultServices(), profile), " ")
+		want := "fake:blob=quic_google:"
+		if profile == "tcp" {
+			want = "drop"
+		}
+		for _, file := range []string{"selected-youtube-media.txt", "selected-youtube.txt"} {
+			if !strings.Contains(rules, "--hostlist="+filepath.Join(dir, file)+" --payload=quic_initial --lua-desync="+want) {
+				t.Fatalf("wrong QUIC policy for %s / %s", profile, file)
+			}
+		}
 	}
 	mediaTCP := "--filter-tcp=443 --filter-l7=tls --ipset-exclude-ip=2.26.225.138,31.76.251.3 --hostlist=" + filepath.Join(dir, "selected-youtube-media.txt")
 	pageTCP := "--filter-tcp=443 --filter-l7=tls --ipset-exclude-ip=2.26.225.138,31.76.251.3 --hostlist=" + filepath.Join(dir, "selected-youtube.txt")

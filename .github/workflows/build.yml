@@ -59,7 +59,7 @@ jobs:
           go-version-file: go.mod
       - name: Check all Windows catalogue profiles without touching the network
         if: runner.os == 'Windows'
-        run: go test -tags ci -run '^(TestEngineMatrix|TestWindowsFullCatalogueCommandLength)$' -count=1 -timeout 6m .
+        run: go test -tags ci -run '^(TestEngineMatrix|TestYouTubeStandardWithLearning|TestMediaQUICFallback|TestTCPOnlyProfileCanRecoverOnStandardQUIC|TestWindowsFullCatalogueCommandLength)$' -count=1 -timeout 6m .
       - name: Fetch pinned TG WS Proxy source
         shell: bash
         run: |

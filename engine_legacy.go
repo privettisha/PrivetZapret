@@ -75,6 +75,19 @@ func provenLinuxStrategyArgs(dir string, cfg Config) []string {
 		"--dpi-desync-fooling=ts",
 		"--dpi-desync-hostfakesplit-mod=host=www.google.com",
 	)
+	// Automatic discovery is a fallback. It must not switch the engine or
+	// intercept traffic already matched by an explicit service profile.
+	if cfg.AutoHostlist {
+		learn := "--hostlist-auto=" + filepath.Join(dir, "selected-auto.txt")
+		args = append(args, "--new", "--filter-tcp=443", "--filter-l7=tls", learn, "--hostlist-auto-fail-threshold=2")
+		args = append(args, exclude...)
+		args = append(args, "--ip-id=zero", "--dpi-desync=hostfakesplit",
+			fmt.Sprintf("--dpi-desync-repeats=%d", tcpRepeats), "--dpi-desync-fooling=ts",
+			"--dpi-desync-hostfakesplit-mod=host=www.google.com",
+			"--new", "--filter-udp=443", "--filter-l7=quic", learn, "--hostlist-auto-fail-threshold=2")
+		args = append(args, exclude...)
+		args = append(args, "--dpi-desync=fake", fmt.Sprintf("--dpi-desync-repeats=%d", quicRepeats), "--dpi-desync-fake-quic="+fakeQUIC)
+	}
 	return args
 }
 
@@ -115,8 +128,8 @@ func appendLegacyServiceProfile(args []string, dir, id, profile string, repeats 
 }
 
 func useProvenEngine(cfg Config) bool {
-	// Game STUN and automatic list learning are implemented by zapret2.
-	if cfg.GameMode && hasGameService(cfg.Services) || cfg.AutoHostlist {
+	// Keep the game-specific UDP handling when it is actually in use.
+	if cfg.GameMode && hasGameService(cfg.Services) {
 		return false
 	}
 	if !hasService(cfg.Services, "youtube") || normalizeYoutubeProfile(cfg.YoutubeProfile) != "standard" {
@@ -124,7 +137,10 @@ func useProvenEngine(cfg Config) bool {
 	}
 	// zapret1 has no drop action. A service's explicit TCP-only profile needs
 	// zapret2, otherwise the UI would promise a QUIC fallback that never runs.
-	if cfg.Profiles["generic"] == "tcp" || cfg.Profiles["custom"] == "tcp" {
+	if cfg.Profiles["generic"] == "tcp" && (hasGenericServices(cfg.Services) || cfg.AutoHostlist) {
+		return false
+	}
+	if len(cfg.CustomDomains) > 0 && customProfile(cfg) == "tcp" {
 		return false
 	}
 	for _, id := range cfg.Services {

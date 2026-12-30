@@ -49,7 +49,7 @@ func TestYoutubeVerifiesAssignedMediaOnSameTransport(t *testing.T) {
 			}
 			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(html)), Request: req, Header: make(http.Header)}, nil
 		})}
-		result := youtubeHealth(context.Background(), client, false)
+		result := youtubeHealth(youtubeMediaCheck(context.Background(), client, false, nil))
 		if result.Healthy != (code == 204) {
 			t.Fatalf("status %d yielded %+v", code, result)
 		}
@@ -77,7 +77,7 @@ func TestYoutubePublicProbe(t *testing.T) {
 	}
 	c := newProbeClient()
 	defer c.CloseIdleConnections()
-	result := videoRouteTest(c)
+	result := videoRouteTest(c, youtubeHTTP3)
 	t.Logf("direct: %+v", result)
 	if youtubeWarpConnected() {
 		r := warpMediaProbe()
@@ -95,5 +95,65 @@ func TestYoutubeTLSReportsVideoFailureAndRestoresProfile(t *testing.T) {
 	_, err := tuneService(context.Background(), "youtube", env, 1)
 	if !errors.Is(err, errVideoTLS) || len(*applied) != 2 || cfg.YoutubeProfile != original.YoutubeProfile {
 		t.Fatalf("profile not restored or missing video diagnosis: %v %v", err, *applied)
+	}
+}
+
+func TestMediaQUICFallback(t *testing.T) {
+	const endpoint = "https://rr7---sn-example.googlevideo.com/generate_204"
+	for _, tc := range []struct {
+		name    string
+		tcp, h3 int
+		wantH3  bool
+		wantOK  bool
+	}{
+		{"tcp", 204, 0, false, true},
+		{"reject", 403, 204, false, false},
+		{"quic", 0, 204, true, true},
+		{"wrong reply", 0, 302, true, false},
+		{"unavailable", 0, 0, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &http.Client{Transport: probeTransport(func(req *http.Request) (*http.Response, error) {
+				response := &http.Response{StatusCode: tc.tcp, Header: make(http.Header), Body: http.NoBody, Request: req}
+				if req.URL.String() == youtubeSamplePage {
+					response.StatusCode = 200
+					response.Body = io.NopCloser(strings.NewReader(endpoint))
+				} else if tc.tcp == 0 {
+					return nil, errors.New("unavailable")
+				}
+				return response, nil
+			})}
+			calls := 0
+			result := youtubeMediaCheck(context.Background(), client, false, func(ctx context.Context, address string) EndpointCheck {
+				calls++
+				if address != endpoint {
+					t.Fatalf("unrelated address: %s", address)
+				}
+				return EndpointCheck{Reachable: tc.h3 > 0, HTTPCode: tc.h3}
+			})
+			if (calls == 1) != tc.wantH3 || youtubeHealth(result).Healthy != tc.wantOK || result.HTTP3Only != (tc.wantH3 && tc.wantOK) {
+				t.Fatalf("h3=%d result=%+v", calls, result)
+			}
+		})
+	}
+}
+
+func TestTCPOnlyProfileCanRecoverOnStandardQUIC(t *testing.T) {
+	env, cfg, applied := testTuneEnvironment(t)
+	cfg.YoutubeProfile = "tcp"
+	checks := 0
+	env.Probe = func(_ context.Context, c Config, s string) serviceHealth {
+		if s != "youtube" {
+			return serviceHealth{Healthy: true}
+		}
+		if c.YoutubeProfile == "tcp" {
+			return serviceHealth{Failure: "video-tcp"}
+		}
+		checks++
+		return serviceHealth{Healthy: true, HTTP3Only: true}
+	}
+	chosen, err := tuneService(context.Background(), "youtube", env, 0)
+	if err != nil || chosen != "standard" || cfg.YoutubeProfile != "standard" || checks != 2 || len(*applied) != 1 {
+		t.Fatalf("profile=%s changes=%v confirmations=%d error=%v", chosen, *applied, checks, err)
 	}
 }

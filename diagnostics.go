@@ -13,6 +13,7 @@ import (
 )
 
 type EndpointCheck struct {
+	HTTP3Only bool   `json:"http3_only,omitempty"`
 	Reachable bool   `json:"reachable"`
 	HTTPCode  int    `json:"http_code,omitempty"`
 	Error     string `json:"error,omitempty"`
@@ -52,7 +53,7 @@ func connectivityCheck() map[string]EndpointCheck {
 		go func(name, address string) {
 			var result EndpointCheck
 			if name == "video_server" {
-				result = videoRouteTest(client)
+				result = videoRouteTest(client, youtubeHTTP3)
 			} else {
 				result = checkEndpoint(client, address)
 			}

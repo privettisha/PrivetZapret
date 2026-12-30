@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"regexp"
 	"time"
+
+	"github.com/quic-go/quic-go/http3"
 )
 
 // The watch page selects a cache for this connection. Extract only a verified
@@ -30,7 +32,19 @@ func youtubeCacheURL(body io.Reader) string {
 	return "https://" + string(m[1]) + "/generate_204"
 }
 
-func youtubeMediaCheck(ctx context.Context, client *http.Client, retryTLS bool) EndpointCheck {
+type mediaProbe func(context.Context, string) EndpointCheck
+
+// Only direct profiles may use UDP. A SOCKS proxy or a TCP-only profile must
+// never leak the probe to a different route, even on a TCP timeout.
+func youtubeHTTP3(ctx context.Context, target string) EndpointCheck {
+	tr := &http3.Transport{}
+	defer tr.Close()
+	client := &http.Client{Transport: tr, Timeout: 3 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return checkEndpointContext(ctx, client, target)
+}
+
+func youtubeMediaCheck(ctx context.Context, client *http.Client, retryTLS bool, fallback mediaProbe) EndpointCheck {
 	// Use the same route for the page and the cache. A redirect to a consent
 	// screen must not turn into a successful test or an unrelated cache probe.
 	c := *client
@@ -61,13 +75,19 @@ func youtubeMediaCheck(ctx context.Context, client *http.Client, retryTLS bool) 
 	if media.Reachable && media.HTTPCode != http.StatusNoContent {
 		media.Failure = "video-http"
 	}
+	transportFailure := !media.Reachable && (media.Failure == "video-tcp" || media.Failure == "video-tls" || media.Failure == "http")
+	if fallback != nil && ctx.Err() == nil && transportFailure {
+		if h3 := fallback(ctx, target); h3.Reachable && h3.HTTPCode == http.StatusNoContent {
+			h3.HTTP3Only = true
+			return h3
+		}
+	}
 	return media
 }
 
-func youtubeHealth(ctx context.Context, client *http.Client, retryTLS bool) serviceHealth {
-	result := youtubeMediaCheck(ctx, client, retryTLS)
+func youtubeHealth(result EndpointCheck) serviceHealth {
 	if result.Reachable && result.HTTPCode == http.StatusNoContent {
-		return serviceHealth{Healthy: true}
+		return serviceHealth{Healthy: true, HTTP3Only: result.HTTP3Only}
 	}
 	if result.Failure == "" {
 		result.Failure = "video-http"
@@ -75,8 +95,8 @@ func youtubeHealth(ctx context.Context, client *http.Client, retryTLS bool) serv
 	return serviceHealth{Failure: result.Failure}
 }
 
-func videoRouteTest(client *http.Client) EndpointCheck {
+func videoRouteTest(client *http.Client, fallback mediaProbe) EndpointCheck {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	return youtubeMediaCheck(ctx, client, false)
+	return youtubeMediaCheck(ctx, client, false, fallback)
 }

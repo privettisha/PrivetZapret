@@ -164,7 +164,7 @@ func warpMediaProbe() EndpointCheck {
 		}
 	}
 	defer transport.CloseIdleConnections()
-	return videoRouteTest(&http.Client{Timeout: 8 * time.Second, Transport: transport})
+	return videoRouteTest(&http.Client{Timeout: 8 * time.Second, Transport: transport}, nil)
 }
 
 func stopYouTubeWarp() error {

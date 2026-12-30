@@ -149,12 +149,12 @@ func strategyArgsConfig(dir string, cfg Config) []string {
 			"--lua-desync="+youtubeSplit,
 			"--new",
 
-			// A stalled googlevideo QUIC session prevents playback even when the
-			// YouTube page loads. Force only media hosts onto the TCP rule above.
+			// Video caches may be reachable only over HTTP/3. Respect the
+			// selected profile for the media endpoint as well as the website.
 			"--filter-udp=443", "--filter-l7=quic", proxyExcludes, "--hostlist="+p("selected-youtube-media.txt"))
 		args = append(args, exclude...)
 		args = append(args,
-			"--payload=quic_initial", "--lua-desync=drop", "--new",
+			"--payload=quic_initial", "--lua-desync="+quicDesync, "--new",
 
 			"--filter-udp=443", "--filter-l7=quic", proxyExcludes, "--hostlist="+p("selected-youtube.txt"))
 		args = append(args, exclude...)
