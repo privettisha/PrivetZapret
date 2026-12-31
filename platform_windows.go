@@ -26,6 +26,8 @@ var windowsPayload embed.FS
 var windowsFiles = []string{"winws2.exe", "WinDivert.dll", "WinDivert64.sys", "cygwin1.dll", "PrivetTgWs.exe"}
 var windowsClassicFiles = []string{"winws.exe", "WinDivert.dll", "WinDivert64.sys", "cygwin1.dll"}
 
+const appVersion = "0.9.5"
+
 // Keep engine assets in a versioned directory. An already loaded WinDivert
 // driver may legitimately lock an older .sys file after winws has exited.
 // A new release must never depend on overwriting that file in place.
@@ -624,12 +626,11 @@ func platformEngineLaunch(dataDir string, cfg Config) engineLaunch {
 	const engineDir = "."
 	args := []string{
 		"--wf-tcp-out=443,2053,2083,2087,2096,8443",
-		"--wf-udp-out=443,19294-19344,50000-50100",
-		"--wf-raw-part=@" + filepath.Join(engineDir, "windivert_part.discord_media.txt"),
+		"--wf-udp-out=443",
 		"--wf-raw-part=@" + filepath.Join(engineDir, "windivert_part.quic_initial_ietf.txt"),
 	}
 	if cfg.GameMode && hasGameService(cfg.Services) {
-		args[1] = "--wf-udp-out=443,19294-19344,50000-50100,3074,3478-3480,3659"
+		args[1] = "--wf-udp-out=443,3074,3478-3480,3659"
 	}
 	if cfg.AutoHostlist {
 		args = append(args, "--wf-raw-part=@"+filepath.Join(engineDir, "windivert_part.tls_reply_in.txt"))
@@ -638,6 +639,7 @@ func platformEngineLaunch(dataDir string, cfg Config) engineLaunch {
 	if youtubeWSEnabled(cfg) {
 		args = append(args, "--wf-tcp-empty=1", "--wf-raw-part=@"+filepath.Join(engineDir, "windivert_part.youtube_ws.txt"))
 	}
-	args = append(args, strategyArgsConfig(engineDir, cfg)...)
+	args = append(args, windowsVoiceFilters(cfg)...)
+	args = append(args, strategyArgsWithVoice(engineDir, cfg, windowsVoiceRules(engineDir, cfg, false))...)
 	return engineLaunch{Path: filepath.Join(windowsEngineDir(), "winws2.exe"), Dir: dataDir, Args: args}
 }

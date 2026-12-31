@@ -53,7 +53,7 @@ func TestProvenWindowsStrategyUsesWorkingProfileWithoutLinuxMark(t *testing.T) {
 	joined := strings.Join(args, " ")
 	for _, expected := range []string{
 		"--wf-tcp=443,2053,2083,2087,2096,8443",
-		"--wf-udp=443,19294-19344,50000-50100",
+		"--wf-udp=443", "--filter-udp=* --filter-l7=discord",
 		"--dpi-desync=fake --dpi-desync-repeats=6",
 		"--ip-id=zero --dpi-desync=hostfakesplit --dpi-desync-repeats=4 --dpi-desync-fooling=ts --dpi-desync-hostfakesplit-mod=host=www.google.com",
 	} {

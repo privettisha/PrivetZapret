@@ -813,6 +813,20 @@ func desktopWindow(a fyne.App, status Status, live bool) fyne.Window {
 	autoDiscord.OnTapped = func() {
 		act(func() error { _, err := tuneService(monitorCtx, "discord", desktopTuneEnvironment(), 0); return err })
 	}
+	if runtime.GOOS == "windows" {
+		tuneChat := serviceTune["discord"].OnTapped
+		autoDiscord.OnTapped = func() {
+			direct := loadConfig(platformConfigPath()).DiscordVoiceDirect
+			showDiscordOptions(w, direct, tuneChat, func() {
+				act(func() error {
+					cfg := loadConfig(platformConfigPath())
+					cfg.DiscordVoiceDirect = !direct
+					return platformApplyConfig(cfg)
+				})
+			})
+		}
+		serviceTune["discord"].OnTapped = autoDiscord.OnTapped
+	}
 	applyDiscord.OnTapped = func() {
 		selected := profileIDs[discordProfile.Selected]
 		act(func() error {
@@ -878,6 +892,12 @@ func desktopWindow(a fyne.App, status Status, live bool) fyne.Window {
 					yesNo(result.Active), result.EngineProcesses, endpoint("youtube"), endpoint("video_server"), yesNo(result.TelegramReady), result.TelegramMediaErrors, yesNo(result.DNSActive), strings.Join(result.Conflicts, ", "), strings.Join(result.VPNInterfaces, ", "))
 				human += "\nWARP: " + result.Warp + "\nСвои домены: " + fmt.Sprint(result.DomainCount) + " · исключения: " + fmt.Sprint(result.ExcludeCount)
 				human += "\nDiscord: " + endpoint("discord_gateway") + "\nМедиа Discord: " + endpoint("discord_media") + "\nSpotify: " + endpoint("spotify_resolver") + "\nАудиосервер Spotify: " + endpoint("spotify_media")
+				if runtime.GOOS == "windows" {
+					cfg := loadConfig(platformConfigPath())
+					if hasService(cfg.Services, "discord") {
+						human += "\nГолос Discord: " + discordVoiceLabel(cfg.DiscordVoiceDirect) + ". Звук проверяется в канале."
+					}
+				}
 				if result.YouTubeWarpConnected {
 					human += "\nВидеосервер через WARP: " + endpoint("video_server_via_warp")
 				}
@@ -1096,4 +1116,36 @@ func desktopWindow(a fyne.App, status Status, live bool) fyne.Window {
 		}()
 	})
 	return w
+}
+
+func discordVoiceLabel(direct bool) string {
+	if direct {
+		return "напрямую"
+	}
+	return "через PrivetZapret"
+}
+
+func showDiscordOptions(w fyne.Window, direct bool, tuneChat, switchVoice func()) {
+	var options dialog.Dialog
+	action := "Подключить голос напрямую"
+	hint := "Если в канале нет звука, попробуйте прямое соединение и зайдите в канал снова."
+	if direct {
+		action = "Вернуть голос через PrivetZapret"
+		hint = "Если звук не появился, верните стандартный режим и зайдите в канал снова."
+	}
+	voice := widget.NewButton(action, func() { options.Hide(); switchVoice() })
+	voice.Importance = widget.HighImportance
+	chat := widget.NewButton("Подобрать профиль чата", func() { options.Hide(); tuneChat() })
+	content := container.NewVBox(
+		inset(2, 6, typeLine("Голосовой канал", 17, ink, true)),
+		caption("Сейчас "+discordVoiceLabel(direct)+". "+hint),
+		voice,
+		inset(8, 0, widget.NewSeparator()),
+		inset(2, 6, typeLine("Чат и файлы", 17, ink, true)),
+		caption("Автоподбор проверит доступ к чату и вложениям. Настройка голоса сохранится."),
+		chat,
+	)
+	options = dialog.NewCustom("Discord", "Закрыть", content, w)
+	options.Resize(fyne.NewSize(440, 380))
+	options.Show()
 }

@@ -9,6 +9,16 @@ import (
 // the user's Arch machine. The binary and fake QUIC payload are bundled so the
 // desktop app does not depend on an external zapret installation.
 func provenLinuxStrategyArgs(dir string, cfg Config) []string {
+	return legacyStrategyArgs(dir, cfg, []string{
+		"--filter-udp=19294-19344,50000-50100", "--filter-l7=discord,stun",
+		"--dpi-desync=fake", "--dpi-desync-repeats=6",
+		"--dpi-desync-fake-discord=" + filepath.Join(dir, "discord_voice.bin"),
+		"--dpi-desync-fake-stun=" + filepath.Join(dir, "discord_voice.bin"),
+		"--new",
+	})
+}
+
+func legacyStrategyArgs(dir string, cfg Config, voice []string) []string {
 	tcpRepeats, quicRepeats := 4, 6
 	switch normalizeMode(cfg.Mode) {
 	case "compatible":
@@ -52,12 +62,8 @@ func provenLinuxStrategyArgs(dir string, cfg Config) []string {
 		"--new",
 	)
 	if hasService(cfg.Services, "discord") {
+		args = append(args, voice...)
 		args = append(args,
-			"--filter-udp=19294-19344,50000-50100", "--filter-l7=discord,stun",
-			"--dpi-desync=fake", "--dpi-desync-repeats=6",
-			"--dpi-desync-fake-discord="+filepath.Join(dir, "discord_voice.bin"),
-			"--dpi-desync-fake-stun="+filepath.Join(dir, "discord_voice.bin"),
-			"--new",
 			"--filter-tcp=2053,2083,2087,2096,8443", "--hostlist-domains=discord.media",
 			"--dpi-desync=hostfakesplit", fmt.Sprintf("--dpi-desync-repeats=%d", tcpRepeats),
 			"--dpi-desync-fooling=ts", "--dpi-desync-hostfakesplit-mod=host=ozon.ru",
@@ -95,7 +101,7 @@ func provenLinuxStrategyArgs(dir string, cfg Config) []string {
 // replaces the packet capture setup; the YouTube payload and strategy stay
 // aligned with the profile that worked on Arch.
 func provenWindowsStrategyArgs(dir string, cfg Config) []string {
-	udpPorts := "443,19294-19344,50000-50100"
+	udpPorts := "443"
 	if cfg.GameMode && hasGameService(cfg.Services) {
 		udpPorts += ",3074,3478-3480,3659"
 	}
@@ -104,7 +110,8 @@ func provenWindowsStrategyArgs(dir string, cfg Config) []string {
 		"--wf-udp=" + udpPorts,
 	}
 	// The NFQUEUE mark is Linux-specific and must not be sent to winws.
-	return append(args, provenLinuxStrategyArgs(dir, cfg)[1:]...)
+	args = append(args, windowsVoiceFilters(cfg)...)
+	return append(args, legacyStrategyArgs(dir, cfg, windowsVoiceRules(dir, cfg, true))[1:]...)
 }
 
 func appendLegacyServiceProfile(args []string, dir, id, profile string, repeats int, exclude []string) []string {

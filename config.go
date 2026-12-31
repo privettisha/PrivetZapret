@@ -14,7 +14,6 @@ import (
 const (
 	appName     = "PrivetZapret"
 	serviceName = "PrivetZapret"
-	appVersion  = "0.9.4"
 	tgProxyPort = 14430
 )
 
@@ -33,6 +32,8 @@ type Config struct {
 	Profiles        map[string]string `json:"profiles,omitempty"`
 	DNSURL          string            `json:"dns_url,omitempty"`
 	DNSEnabled      bool              `json:"dns_enabled,omitempty"`
+
+	DiscordVoiceDirect bool `json:"discord_voice_direct,omitempty"`
 }
 
 type Status struct {

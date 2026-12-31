@@ -18,6 +18,8 @@ import (
 	"time"
 )
 
+const appVersion = "0.9.4"
+
 const linuxInstallDir = "/opt/privetzapret"
 const linuxUnitPath = "/etc/systemd/system/privetzapret.service"
 

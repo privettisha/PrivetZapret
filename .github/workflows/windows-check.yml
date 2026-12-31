@@ -1,0 +1,25 @@
+name: Windows compatibility
+
+on:
+  push:
+    tags: ["windows-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Check both bundled engines and Discord voice modes offline
+        shell: bash
+        run: |
+          cp payload/windows/cygwin1.dll payload/windows/classic/cygwin1.dll
+          go test -tags ci -run '^(TestWindowsDiscord.*|TestWindowsFullCatalogueCommandLength|TestPreserveYouTubeDuringOtherTuning|TestYouTubeEngineIsolation|TestRuntimeUpdatePreservesManualProfilesDNSAndOptOut)$' -count=1 -timeout 4m -v .
+          go test -tags ci -run '^TestEngineMatrix$/^discord$' -count=1 -timeout 4m -v .

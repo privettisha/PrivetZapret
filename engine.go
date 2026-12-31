@@ -68,10 +68,20 @@ func strategyArgs(dir, mode string, services []string, youtubeProfile ...string)
 	return strategyArgsConfig(dir, cfg)
 }
 
+const proxyExcludes = "--ipset-exclude-ip=2.26.225.138,31.76.251.3"
+
 func strategyArgsConfig(dir string, cfg Config) []string {
+	return strategyArgsWithVoice(dir, cfg, []string{
+		"--filter-udp=19294-19344,50000-50100", "--filter-l7=stun,discord", proxyExcludes,
+		"--payload=stun,discord_ip_discovery",
+		"--lua-desync=fake:blob=discord_voice:repeats=6",
+		"--new",
+	})
+}
+
+func strategyArgsWithVoice(dir string, cfg Config, voice []string) []string {
 	repeats := 11
 	split := "multidisorder:pos=1,midsld"
-	proxyExcludes := "--ipset-exclude-ip=2.26.225.138,31.76.251.3"
 	switch normalizeMode(cfg.Mode) {
 	case "compatible":
 		repeats = 6
@@ -190,14 +200,8 @@ func strategyArgsConfig(dir string, cfg Config) []string {
 		args = append(args,
 			"--payload=quic_initial",
 			"--lua-desync="+quic,
-			"--new",
-
-			// Voice and the initial Discord UDP discovery message do not carry a
-			// hostname, so they need their own narrow port/protocol profile.
-			"--filter-udp=19294-19344,50000-50100", "--filter-l7=stun,discord", proxyExcludes,
-			"--payload=stun,discord_ip_discovery",
-			"--lua-desync=fake:blob=discord_voice:repeats=6",
 			"--new")
+		args = append(args, voice...)
 	}
 	if hasService(cfg.Services, "telegram") {
 		args = append(args,
